@@ -13,6 +13,8 @@
  * is the upgrade if a full-resolution live stream wants more.
  */
 const U16View = {
+    /** The window each run's thumbnails are drawn through: address without its timepoint -> {lo, hi, views}. */
+    _runs: new Map(),
     /** Mount a viewer in `host`. Returns the view; call view.load(url) to show a frame. */
     create(host, opts = {}) {
         const view = {
@@ -150,6 +152,27 @@ const U16View = {
      */
     tile(host, url, fallback, alt) {
         const view = U16View.create(host, { bar: false });
+        // A tile is not drawn through ImageJ's Auto: that white clips an
+        // embryo to flat white. And the timepoints of one embryo share one
+        // window, the widest any of them on the page has asked for, so a
+        // timepoint with nothing in it is dark and not its own noise
+        // stretched to white.
+        const set = view.set;
+        view.set = function (u16, meta) {
+            set(u16, meta);
+            const w = U16Math.tileWindow(U16Math.histogram(u16), u16.length);
+            const key = U16Math.runOf(url);
+            if (!key) { view.setRange(w.lo, w.hi); return; }
+            let run = U16View._runs.get(key);
+            if (!run) U16View._runs.set(key, run = { lo: w.lo, hi: w.hi, views: new Set() });
+            run.lo = Math.min(run.lo, w.lo); run.hi = Math.max(run.hi, w.hi);
+            run.views.add(view);
+            run.views.forEach(v => {
+                if (!v.canvas.isConnected) run.views.delete(v);   // its tile is gone from the page
+                else if (v.lo !== run.lo || v.hi !== run.hi) v.setRange(run.lo, run.hi);
+            });
+            if (!run.views.size) U16View._runs.delete(key);
+        };
         view.load(url).catch(() => {
             const img = document.createElement('img');
             img.src = fallback || ''; img.alt = alt || ''; img.loading = 'lazy';

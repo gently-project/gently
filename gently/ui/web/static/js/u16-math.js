@@ -53,6 +53,31 @@ const U16Math = {
     },
 
     /**
+     * Black and white for a thumbnail. Black is where ImageJ's Auto puts it,
+     * the edge of the background. White is not: Auto's white is the last bin
+     * holding more than a five-thousandth of the pixels, and an embryo that
+     * is a hundredth of the frame has its bright half above that, drawn flat
+     * white. White here is the value 99.95 % of the pixels are at or under,
+     * so what clips is a handful of pixels and not the embryo.
+     */
+    tileWindow(hist, total) {
+        const lo = Math.round(this.imagejAuto(hist, total, 0).lo);
+        let left = Math.max(1, Math.round(total * 0.0005)), hi = hist.length - 1;
+        while (hi > 0 && (left -= hist[hi]) > 0) hi--;
+        return { lo, hi: Math.max(hi, lo + 1) };
+    },
+
+    /**
+     * Which run a thumbnail's frame belongs to: its address with the
+     * timepoint taken out, or null for a picture that is not one of a run.
+     * The timepoints of one embryo are drawn through one window (u16view.js).
+     */
+    runOf(url) {
+        const m = /^(.*\/embryos\/[^/]+\/volumes\/)[^/]+(\/projection\.u16)(.*)$/.exec(String(url || ''));
+        return m ? m[1] + '*' + m[2] + m[3].replace(/([?&])max=\d+&?/, '$1') : null;
+    },
+
+    /**
      * A table from value to display grey: 0 at or below black, 255 at or above
      * white, a gamma curve between. gamma 1 is linear; below 1 lifts the dark end.
      */
