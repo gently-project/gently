@@ -10767,6 +10767,8 @@ body.modal-open {
     /* Windows with its animation effects off asks for this: the stages still
        follow one another, a slow fade; only the worm's turning stops. */
     .egg .worm path { animation: none; }
+    /* Over the page-wide rule that ends every animation at once under reduced motion. */
+    .egg g { animation-duration: 7s !important; animation-iteration-count: infinite !important; }
 }
 .status-dot.down { background: var(--accent-red); opacity: 1; }
 
