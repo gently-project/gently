@@ -72,3 +72,28 @@ test('headers from gently.core.u16 parse into numbers, missing ones to null', ()
     assert.equal(m.min, 12); assert.equal(m.max, 4000); assert.equal(m.planes, null);
     assert.equal(M.parseHeaders(() => undefined).scale, 1);
 });
+
+test("a thumbnail's white leaves the embryo its range: ImageJ's Auto clips half of it, this a handful of pixels", () => {
+    // 65536 pixels: background spread over 90..114, and an embryo of 650 (1 %)
+    // from 150 up to 800, most of it dim and a little of it bright, as one is.
+    const px = new Uint16Array(65536);
+    for (let i = 0; i < px.length; i++) px[i] = 90 + (i % 25);
+    for (let i = 0; i < 650; i++) px[i] = 150 + Math.round(650 * (i / 649) ** 3);
+    const h = M.histogram(px);
+    const auto = M.imagejAuto(h, px.length, 0), tile = M.tileWindow(h, px.length);
+    const clipped = hi => px.reduce((n, v) => n + (v >= 150 && v >= hi ? 1 : 0), 0) / 650;
+    assert.ok(clipped(auto.hi) > 0.3, `Auto clips ${clipped(auto.hi)} of the embryo`);
+    assert.ok(clipped(tile.hi) < 0.06, `the tile clips ${clipped(tile.hi)}`);
+    assert.equal(tile.lo, Math.round(auto.lo));           // the dark end is where it was
+    // A flat frame still has a window.
+    const flat = M.tileWindow(M.histogram(new Uint16Array(100).fill(7)), 100);
+    assert.ok(flat.hi > flat.lo);
+});
+
+test("the timepoints of one embryo are one run, whatever size the tile asks for; another picture is none", () => {
+    const a = M.runOf('/api/sessions/s1/embryos/e2/volumes/3/projection.u16?max=256&side=A');
+    assert.equal(a, M.runOf('/api/sessions/s1/embryos/e2/volumes/41/projection.u16?max=128&side=A'));
+    assert.notEqual(a, M.runOf('/api/sessions/s1/embryos/e3/volumes/3/projection.u16?max=256&side=A'));
+    assert.notEqual(a, M.runOf('/api/sessions/s1/embryos/e2/volumes/3/projection.u16?max=256&side=B'));
+    assert.equal(M.runOf('/api/images/abc.u16?max=256'), null);
+});
