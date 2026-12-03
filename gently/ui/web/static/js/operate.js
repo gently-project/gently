@@ -3735,6 +3735,21 @@ const OperateManager = (function () {
                 `aria-label="${wl} nm power, percent"><span class="op-unit">%</span>` +
                 `<span class="op-ext" title="The limits this line's power is held to on this rig">${range}</span></div>`;
         }).join('');
+        followLasers();
+    }
+
+    /**
+     * A power left blank is the line "as it is", and the field says what
+     * that is: the power the line is at now. A placeholder, not a value: a
+     * number filled in here would be sent with the plan, and the run would
+     * put the line back to it after the Light panel had moved it.
+     */
+    function followLasers() {
+        const power = (SharedState.get('light') || {}).power || {};
+        document.querySelectorAll('#op-plan-powers [data-plan-power]').forEach(inp => {
+            const now = power[inp.dataset.planPower];
+            inp.placeholder = Number.isFinite(now) ? `${Math.round(now * 100) / 100} now` : 'as it is';
+        });
     }
 
     /**
@@ -3777,17 +3792,21 @@ const OperateManager = (function () {
     }
 
     async function loadLaserPresets() {
-        if (_laserPresetsLoaded) return;
         const sel = $('op-plan-laser');
         if (!sel) return;
         try {
             const d = await getJSON('/api/devices/laser/configs');
             const configs = (d && d.configs) || [];
             const current = d && d.current && d.current !== 'unknown' ? d.current : '';
-            sel.innerHTML = `<option value="">current preset${current ? ` (${escapeHtml(current)})` : ''}</option>` +
+            // The preset in force is read every time, by name: it is what a
+            // run left on "as it is" images with, and it changes on Scope.
+            const asItIs = current ? `${current}, as it is` : 'current preset';
+            if (_laserPresetsLoaded) { if (sel.options[0]) sel.options[0].textContent = asItIs; return; }
+            sel.innerHTML = `<option value="">${escapeHtml(asItIs)}</option>` +
                 configs.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
             _laserPresetsLoaded = true;
         } catch (_) { /* offline: "current preset" stands */ }
+        if (_laserLimits) return;
         // Class constants on the server, so this answers with the device
         // layer down. Separate from the presets: either can fail alone.
         try {
@@ -4362,7 +4381,7 @@ const OperateManager = (function () {
             // is not.
             // The Light panel reads only while it is on screen: what the
             // lines say of the LED and lasers is read again on the way in.
-            onEnter() { restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000); if (typeof LightPanel !== 'undefined') LightPanel.refresh().catch(() => {}); },
+            onEnter() { restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000); if (typeof LightPanel !== 'undefined') LightPanel.refresh().catch(() => {}); loadLaserPresets(); },
             onLeave() { clearInterval(_runPoll); _runPoll = null; },
             render() { publishRoster(); renderSingle(); renderTargetScope(); renderPlan(); },
         },
@@ -5086,6 +5105,7 @@ const OperateManager = (function () {
         // The light is one of the lines: what it is read as changes them.
         SharedState.on('light', () => { if (_pane === 'acquire') renderPreflight(); });
         SharedState.on('light', () => followLed());
+        SharedState.on('light', () => followLasers());
         const pause = $('op-run-pause'); if (pause) pause.addEventListener('click', pauseRun);
         const stopb = $('op-run-stop'); if (stopb) stopb.addEventListener('click', stopRun);
         const saveBtn = $('op-plan-save');
