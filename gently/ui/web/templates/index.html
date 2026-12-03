@@ -1014,29 +1014,10 @@
                       </div>
 
                       <div class="op-panel" id="op-stage-panel">
-                        <h3 class="op-panel-name">Stage<button class="lim-open" type="button" data-limits-open="xy_x,xy_y,focus" title="Edit the bounds the stage and the focus are held to">limits</button></h3>
+                        <h3 class="op-panel-name">Stage<button class="lim-open" type="button" data-limits-open="xy_x,xy_y" title="Edit the region the XY stage is held to">limits</button></h3>
                         <!-- The XY stage: panels/stage-pad.js owns the markup;
                              the server keeps the target inside the envelope. -->
                         <div id="op-stage-host"></div>
-
-                        <!-- The bottom objective's focus, with the stage it
-                             looks up through. -->
-                        <div class="op-gauge op-gauge-h op-gauge-sub" id="op-gauge-bz" data-status="unknown">
-                          <div class="op-gauge-head">
-                            <span class="op-label op-gauge-name">Focus</span>
-                            <span class="op-gauge-read"><b class="op-num" id="op-bz-pos">—</b><i>µm</i></span>
-                            <div class="op-gauge-body">
-                              <span class="op-num op-gauge-end" id="op-bz-min">—</span>
-                              <div class="op-gauge-track" id="op-bz-track" tabindex="0" role="slider"
-                                   aria-label="Bottom focus Z position" aria-valuetext="unknown">
-                                <div class="op-gauge-mark" id="op-bz-mark"></div>
-                              </div>
-                              <span class="op-num op-gauge-end" id="op-bz-max">—</span>
-                            </div>
-                            <div class="op-gauge-nudge" id="op-bz-nudge"></div>
-                          </div>
-                          <div class="op-gauge-foot" id="op-bz-foot"></div>
-                        </div>
 
                         {# The SPIM centre governs what "centre on this embryo"
                            means. An instrument fact that changes when someone
@@ -1053,6 +1034,27 @@
                           </span>
                         </div>
                         <div class="al-history" id="op-align-history" hidden></div>
+                      </div>
+                      {# The bottom camera's focus: a device with a bound of its own, so a
+                         panel of its own. It was a line inside Stage, with no way to its
+                         bound but the stage's button. #}
+                      <div class="op-panel" id="op-focus-panel">
+                        <h3 class="op-panel-name">Focus <em>bottom camera</em><button class="lim-open" type="button" data-limits-open="focus" title="Edit the bounds the focus is held to">limits</button></h3>
+                        <div class="op-gauge op-gauge-h op-gauge-sub" id="op-gauge-bz" data-status="unknown">
+                          <div class="op-gauge-head">
+                            <span class="op-gauge-read"><b class="op-num" id="op-bz-pos">—</b><i>µm</i></span>
+                            <div class="op-gauge-body">
+                              <span class="op-num op-gauge-end" id="op-bz-min">—</span>
+                              <div class="op-gauge-track" id="op-bz-track" tabindex="0" role="slider"
+                                   aria-label="Bottom focus Z position" aria-valuetext="unknown">
+                                <div class="op-gauge-mark" id="op-bz-mark"></div>
+                              </div>
+                              <span class="op-num op-gauge-end" id="op-bz-max">—</span>
+                            </div>
+                            <div class="op-gauge-nudge" id="op-bz-nudge"></div>
+                          </div>
+                          <div class="op-gauge-foot" id="op-bz-foot"></div>
+                        </div>
                       </div>
                     </div>
                   </aside>
