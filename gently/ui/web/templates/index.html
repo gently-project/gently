@@ -627,6 +627,22 @@
                       <div id="op-bfref-host"></div>
                       </div>
                     </div>
+                    {# The bounds the devices hold themselves to — the SPIM
+                       head's floor, the focus range, each laser line's
+                       power — and the way to change one. They were constants
+                       in the device layer. panels/limits.js owns the markup;
+                       folded, the line under the heading says the three most
+                       asked after. #}
+                    <div class="op-panel op-block-limits" id="op-limits-card" data-disclose="limits" data-surface="scope">
+                      <div class="op-disc-head">
+                        <h3 class="op-panel-name" title="The bounds each device holds its moves and settings to. Set here; kept for the rig, with who changed what.">Limits</h3>
+                        <button class="op-btn op-btn-quiet op-disc-btn" type="button" data-disclose-toggle aria-expanded="false" aria-controls="op-limits-body">Show</button>
+                      </div>
+                      <div class="op-cap op-disc-keep" id="op-limits-summary"></div>
+                      <div class="op-disc-body" id="op-limits-body" hidden>
+                        <div id="op-limits-host"></div>
+                      </div>
+                    </div>
                   </aside>
 
                   <div class="op-panearea">
@@ -1900,6 +1916,7 @@
     <script src="/static/js/panels/numrow.js"></script>
     <script src="/static/js/panels/light.js"></script>
     <script src="/static/js/panels/brightfield-refs.js"></script>
+    <script src="/static/js/panels/limits.js"></script>
     <script src="/static/js/panels/fields.js"></script>
     <script src="/static/js/panels/stage-pad.js"></script>
     <script src="/static/js/panels/overview-stage.js"></script>

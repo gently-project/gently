@@ -9,6 +9,7 @@ from collections import OrderedDict
 import pymmcore
 from ophyd.status import Status
 
+from gently.core import device_limits
 from gently.exceptions import HardwareError, StageMovementError
 
 logger = logging.getLogger(__name__)
@@ -23,17 +24,19 @@ logger = logging.getLogger(__name__)
 # embryos ("Start Hunting") and RAISES them clear for sample loading
 # ("Load Sample"). Every F-drive move planned by any layer above (Bluesky
 # plans, agent orchestrators, UI tools) is bounded here. These are NOT
-# constructor kwargs and DiSPIMFDrive exposes no setter — no layer above
-# can widen them.
+# constructor kwargs and DiSPIMFDrive exposes no setter: no plan, tool or
+# agent can widen them. An operator can, for the rig, from Limits on Scope
+# (gently/core/device_limits.py) — the constants are then what the rig
+# starts from, and every change is kept with who made it.
 #
 #   F_DRIVE_MIN_UM  collision-critical FLOOR. Smaller F drives the head
 #                   DOWN toward the sample/holder; this hard stop keeps the
 #                   objectives off the dish.
 #   F_DRIVE_MAX_UM  fully-raised "Load Sample" ceiling.
 #
-# Update only after physically verifying head travel on the rig (drive the
-# F axis to each extreme by hand, confirm no collision, read the absolute
-# MMCore position) and then editing the constants below.
+# Change the bound only after physically verifying head travel on the rig
+# (drive the F axis to each extreme by hand, confirm no collision, read the
+# absolute MMCore position).
 #
 # SCOPE: this is a SOFTWARE-ONLY fence. Unlike the XY stage (see
 # devices/stage.py, which also pushes ASI Tiger firmware soft-limits) we do
@@ -70,8 +73,9 @@ class DiSPIMFDrive:
 
     @property
     def limits(self) -> tuple[float, float]:
-        """Read-only view of the hardware safety limits (module constants)."""
-        return (F_DRIVE_MIN_UM, F_DRIVE_MAX_UM)
+        """The bounds every move is held to: the rig's own where an operator has
+        set them (gently/core/device_limits.py), else the module constants."""
+        return device_limits.get("spim_head", (F_DRIVE_MIN_UM, F_DRIVE_MAX_UM))
 
     def set(self, position):
         """Move F-drive to position - called by bps.mv()"""
@@ -80,11 +84,9 @@ class DiSPIMFDrive:
 
         # Hardware safety check — pinned to the module-level F_DRIVE_*_UM
         # constants; nothing above this layer can widen them.
-        if not (F_DRIVE_MIN_UM <= position <= F_DRIVE_MAX_UM):
-            raise ValueError(
-                f"F-drive position {position} outside hardware limits "
-                f"[{F_DRIVE_MIN_UM}, {F_DRIVE_MAX_UM}]"
-            )
+        lo, hi = self.limits
+        if not (lo <= position <= hi):
+            raise ValueError(f"F-drive position {position} outside hardware limits [{lo}, {hi}]")
 
         status = Status(obj=self, timeout=self._move_timeout_s)
 
@@ -176,7 +178,7 @@ class DiSPIMPiezo:
 
     @property
     def limits(self):
-        return self._limits
+        return device_limits.get("piezo", self._limits)
 
     def set(self, position):
         """Move piezo to position - called by bps.mv()"""
@@ -184,8 +186,9 @@ class DiSPIMPiezo:
         position = round(position, 3)  # Round to 0.001 μm precision
 
         # Safety check
-        if not (self._limits[0] <= position <= self._limits[1]):
-            raise ValueError(f"Position {position} outside limits {self._limits}")
+        limits = self.limits
+        if not (limits[0] <= position <= limits[1]):
+            raise ValueError(f"Position {position} outside limits {limits}")
 
         status = Status(obj=self, timeout=10)
 
@@ -246,8 +249,9 @@ class DiSPIMPiezo:
         match the Bluesky ``set()`` path.
         """
         value = float(value)
-        if not (self._limits[0] <= value <= self._limits[1]):
-            raise ValueError(f"Position {value} outside limits {self._limits}")
+        limits = self.limits
+        if not (limits[0] <= value <= limits[1]):
+            raise ValueError(f"Position {value} outside limits {limits}")
         self.core.setPosition(self.name, value)
         self.core.waitForDevice(self.name)
 

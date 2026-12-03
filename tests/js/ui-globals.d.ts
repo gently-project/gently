@@ -10,6 +10,7 @@ declare const CameraPanel: any;
 declare const CampaignsApp: any;
 declare const createOverviewStage: any;
 declare const FieldsPanel: any;
+declare const LimitsPanel: any;
 declare const GentlyTime: any;
 declare const HardwareTimeline: any;
 declare const HardwareTimelineMath: any;

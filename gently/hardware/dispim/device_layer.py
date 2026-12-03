@@ -2075,7 +2075,7 @@ class DeviceLayerServer(Service):
                 intensity_pct = led.get_intensity_pct()
             except Exception as exc:
                 logger.debug("LED intensity not readable: %s", exc)
-            lo, hi = getattr(led, "INTENSITY_LIMITS_PCT", (1, 100))
+            lo, hi = led.intensity_limits() if hasattr(led, "intensity_limits") else (1, 100)
 
             return web.json_response(
                 {
