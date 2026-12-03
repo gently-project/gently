@@ -38,9 +38,6 @@ TOGGLED_CLASSES = [
     "al-history",
     "boot-banner",
     "devices-limits",
-    "region-strip",
-    "region-history",
-    "region-cam-ph",
     "reveal-btn",
     "diag-badge",
 ]

@@ -240,14 +240,6 @@ class TestTheRegionsRoute:
         rig.restore_stage_region.assert_awaited_once()
         assert rig.restore_stage_region.await_args.args[0] == "2026-09-24T10:00:00"
 
-    def test_it_answers_what_the_editor_reads(self):
-        editor = (WEB / "static" / "js" / "region-editor.js").read_text(encoding="utf-8")
-        assert "const RESTORE = '/api/devices/stage/region/restore';" in editor
-        fn = editor[editor.index("    async function restore(appliedAt) {") :][:400]
-        assert "postJSON(RESTORE, { applied_at: appliedAt })" in fn
-        assert "d.region" in fn and "d.history" in fn
-        assert '"region": region,' in DEVICE_LAYER and '"history": history,' in DEVICE_LAYER
-
     def test_a_time_nothing_was_applied_at_is_not_found(self):
         rig = self._rig({"success": False, "error": "no region with that timestamp"})
         r = _app(rig).post("/api/devices/stage/region/restore", json={"applied_at": "never"})

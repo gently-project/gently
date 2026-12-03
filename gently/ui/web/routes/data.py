@@ -2875,7 +2875,7 @@ def create_router(server) -> APIRouter:
 
     @router.post("/api/devices/stage/envelope", dependencies=[Depends(require_control)])
     async def stage_envelope_set(request: Request, payload: dict = Body(...)):  # noqa: B008
-        """Set the XY safety envelope from the Map's Edit region wizard (#107)."""
+        """Set the XY safety envelope (#107). Limits, on Scope, is what calls it."""
         from gently.core import settings_history
 
         client = _resolve_client()

@@ -1385,8 +1385,6 @@
                         <g id="devices-map-coverslip"></g>
                         <g id="devices-map-zones"></g>
                         <g id="devices-map-region-preview"></g>
-                        {# Clickable edges and corners, only while editing. #}
-                        <g id="devices-map-edit"></g>
                         <g id="devices-map-zone-labels"></g>
                         <g id="devices-map-origin"></g>
                         <g id="devices-map-axes"></g>
@@ -1397,51 +1395,6 @@
                             <circle id="devices-map-marker-dot"  class="devices-marker-dot"></circle>
                         </g>
                     </svg>
-                    {# The region editor. Docked across the foot of the map,
-                       not floating in the readout column: the old one opened
-                       477px tall inside a card that ends above the window, so
-                       its Start button sat off-screen and pressing "Edit
-                       region" looked like nothing happening.
-
-                       Two corners, walked: drive the stage, press Capture,
-                       twice. The strip says which corner it wants next. #}
-                    <div class="region-strip" id="region-strip" hidden>
-                      <div class="region-cam">
-                        <img id="region-cam-img" alt="Bottom camera, live">
-                        <span class="region-cam-ph" id="region-cam-ph">Starting camera…</span>
-                      </div>
-
-                      {# The corner being asked for, drawn and pulsing. The
-                         sentence says it; this shows it, which is the part you
-                         can read from across the bench with a joystick in your
-                         hand. #}
-                      <svg class="region-schem" id="region-schem" viewBox="0 0 84 64" aria-hidden="true"></svg>
-
-                      <div class="region-body">
-                        <div class="region-head">
-                          <span class="region-title" id="region-step">Step 1 of 2</span>
-                          <span class="region-live" id="region-live">stage —</span>
-                        </div>
-                        <p class="region-say" id="region-say">
-                          Drive to the bottom-left of your working area, then press Capture.
-                        </p>
-                        <small class="region-note" id="region-note" hidden></small>
-                      </div>
-
-                      <div class="region-actions">
-                        <button type="button" class="region-btn region-go" id="region-capture">Capture</button>
-                        <button type="button" class="region-btn" id="region-back" hidden>Back</button>
-                        <button type="button" class="region-btn" id="region-cancel">Cancel</button>
-                        <button type="button" class="region-btn region-quiet" id="region-history-btn">History</button>
-                      </div>
-
-                      {# A grid item of the strip, not of the text column: it
-                         needs the full width, and only exists in review. #}
-                      <div class="region-bounds" id="region-bounds"></div>
-
-                      <div class="region-history" id="region-history" hidden></div>
-                    </div>
-
                     <!-- TOP LEFT: compass / axis indicator -->
                     <div class="devices-compass" aria-hidden="true">
                         <svg viewBox="0 0 56 56" width="56" height="56">
@@ -1474,11 +1427,6 @@
                                 <span class="devices-readout-value" id="devices-map-y">—</span>
                             </div>
                         </div>
-                        <!-- #107. Embryos put on the coverslip are sometimes outside
-                             the map region. The region is the
-                             XY safety envelope; this is the only place it is edited. -->
-                        <button class="devices-region-btn" id="devices-region-edit" type="button">Edit region</button>
-
                         <!-- The Tiger enforces its soft limits against EVERY
                              motion source, so the region below is not Gently's
                              fence — it is the controller's, and it binds anyone
@@ -1915,7 +1863,6 @@
     <script src="/static/js/embryos.js"></script>
     <script src="/static/js/projection-viewer.js"></script>
     <script src="/static/js/temperature-graph.js"></script>
-    <script src="/static/js/region-editor.js"></script>
     <script src="/static/js/devices.js"></script>
     <script src="/static/js/operate-math.js"></script>
     <script src="/static/js/panels/imageview.js"></script>
