@@ -2798,8 +2798,18 @@ details.op-calfit-opts .cal-group { min-width: 0; flex-basis: 100%; }
 
 /* ── The devices' bounds (panels/limits.js): a row a bound, and under the one
    being changed its two numbers, then the sentence of what changes. ── */
-.op-embryos .op-block-limits { flex: 0 0 auto; }
-.op-block-limits .op-cap { margin: 0; }
+/* The list is in Settings; a panel on Scope opens its own bounds in a dialog. */
+#settings-block-limits { max-width: 560px; }
+#settings-block-limits .lim-row, .lim-dialog .lim-row { grid-template-columns: 110px 1fr auto auto; }
+.lim-open { font: 500 10px/13px var(--op-ui); letter-spacing: 0; text-transform: none; background: none; border: 0; padding: 0 2px; margin-left: 6px; color: var(--op-ink-dim); text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.lim-open:hover, .lim-open:focus-visible { color: var(--op-ink); }
+.lim-dialog { margin: auto; width: min(460px, calc(100vw - 32px)); padding: var(--op-3); background: var(--op-panel); color: var(--op-ink); border: 1px solid var(--op-rule); border-radius: 6px; }
+.lim-dialog[open] { display: block; }
+.lim-dialog:not([open]) { display: none; }
+.lim-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.lim-dialog-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: var(--op-2); }
+.lim-dialog-head .op-panel-name { position: static; padding: 0; background: none; }
+.lim-dialog .op-cap { margin: 0; }
 .lim-row { display: grid; grid-template-columns: 68px 1fr auto auto; gap: 6px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--op-rule); font-size: 12px; }
 .lim-row:first-child { border-top: 0; }
 .lim-what { color: var(--op-ink-dim); text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.04em; }

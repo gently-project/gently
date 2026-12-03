@@ -32,8 +32,7 @@ RAIL = HTML[HTML.index('id="op-erail"') : HTML.index('class="op-panearea"')]
 
 def test_what_folds_is_what_is_set_once_a_night():
     cards = re.findall(r'data-disclose="([a-z]+)"', VIEW)
-    # Overview frames, and the devices' bounds: set less often still.
-    assert cards == ["overview", "limits"], cards
+    assert cards == ["overview"], cards
     block = RAIL[RAIL.index('data-disclose="overview"') :]
     head = block[: block.index("data-disclose-toggle")]
     assert 'class="op-disc-head"' in head

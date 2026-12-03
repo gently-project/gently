@@ -628,22 +628,6 @@
                       <div id="op-bfref-host"></div>
                       </div>
                     </div>
-                    {# The bounds the devices hold themselves to — the SPIM
-                       head's floor, the focus range, each laser line's
-                       power — and the way to change one. They were constants
-                       in the device layer. panels/limits.js owns the markup;
-                       folded, the line under the heading says the three most
-                       asked after. #}
-                    <div class="op-panel op-block-limits" id="op-limits-card" data-disclose="limits" data-surface="scope">
-                      <div class="op-disc-head">
-                        <h3 class="op-panel-name" title="The bounds each device holds its moves and settings to. Set here; kept for the rig, with who changed what.">Limits</h3>
-                        <button class="op-btn op-btn-quiet op-disc-btn" type="button" data-disclose-toggle aria-expanded="false" aria-controls="op-limits-body">Show</button>
-                      </div>
-                      <div class="op-cap op-disc-keep" id="op-limits-summary"></div>
-                      <div class="op-disc-body" id="op-limits-body" hidden>
-                        <div id="op-limits-host"></div>
-                      </div>
-                    </div>
                   </aside>
 
                   <div class="op-panearea">
@@ -787,7 +771,7 @@
                       <div class="op-panel" id="op-light-host"></div>
 
                       <div class="op-panel" id="op-sheet">
-                        <h3 class="op-panel-name">Sheets <em id="op-sheet-side">both sides</em></h3>
+                        <h3 class="op-panel-name">Sheets <em id="op-sheet-side">both sides</em><button class="lim-open" type="button" data-limits-open="galvo,piezo" title="Edit the bounds the galvo and the piezo are held to">limits</button></h3>
                         <!-- Both light sheets, each with its two axes: the rig has
                              two views, and this showed whichever one the camera
                              strip was on. An axis is a line with 0 at its centre
@@ -984,7 +968,7 @@
 
                     <div class="op-inst-col">
                       <div class="op-panel op-gauge op-gauge-h" id="op-gauge-fd" data-status="unknown">
-                        <h3 class="op-panel-name op-gauge-name">Head <em>sample → objective</em></h3>
+                        <h3 class="op-panel-name op-gauge-name">Head <em>sample → objective</em><button class="lim-open" type="button" data-limits-open="spim_head,spim_head_typed" title="Edit the bounds the head is held to">limits</button></h3>
                         <div class="op-gauge-head">
                           <span class="op-gauge-read"><b class="op-num" id="op-fd-pos">—</b><i>µm</i></span>
                           <span class="op-gauge-floor"><b class="op-num" id="op-fd-floor">—</b> µm to the floor</span>
@@ -1030,7 +1014,7 @@
                       </div>
 
                       <div class="op-panel" id="op-stage-panel">
-                        <h3 class="op-panel-name">Stage</h3>
+                        <h3 class="op-panel-name">Stage<button class="lim-open" type="button" data-limits-open="xy_x,xy_y,focus" title="Edit the bounds the stage and the focus are held to">limits</button></h3>
                         <!-- The XY stage: panels/stage-pad.js owns the markup;
                              the server keeps the target inside the envelope. -->
                         <div id="op-stage-host"></div>
@@ -1623,6 +1607,15 @@
             <p class="settings-hint" id="dl-sam-detected"></p>
           </div>
           <p class="settings-hint" id="dl-status"></p>
+        </div>
+
+        {# The bounds the devices hold themselves to, every one of them.
+           panels/limits.js owns the markup; the panels on Scope open the
+           same editor on their own bounds. #}
+        <div class="settings-block operate" id="settings-block-limits" hidden>
+          <div class="settings-hint">The bounds each device holds its moves and settings to.
+            Kept for the rig, with what each replaced. Not changed while a run is going.</div>
+          <div id="op-limits-host"></div>
         </div>
 
         <div class="settings-block" id="settings-block-joystick" hidden>
