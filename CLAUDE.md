@@ -190,6 +190,7 @@ D:/Gently3/
   config/
     hardware.yaml
     rail_cards.json                        # which of Operate's folding cards are open — the rig's, written as pressed
+    device_limits.yaml                     # the devices' bounds where the rig has set its own (head floor, focus, laser power…), and every change
   incoming/{uuid}.tif                      # transient device staging
 ```
 

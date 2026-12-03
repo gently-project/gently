@@ -1,0 +1,207 @@
+"""The bounds the devices hold themselves to can be set for the rig.
+
+Each was a constant in the device layer — the SPIM head's 30 µm floor, the
+focus range, 488's 2–6 % — changed only in source. They are now read through
+`gently/core/device_limits.py`: the constant, unless the rig has set its own
+in `<storage root>/config/device_limits.yaml`.
+
+What is pinned: a device with nothing set behaves exactly as before; a bound
+set binds the device's very next move, in both directions; what it replaced
+is kept; and the route that sets one refuses the two things that make a bound
+dangerous to change — a run going, and a device left outside its own bound.
+"""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from test_dispim_device_safety import make_core, make_fdrive  # tests/ is on the path, not a package
+
+import gently.ui.web.auth as auth
+from gently.core import device_limits
+from gently.ui.web.routes.data import create_router
+
+# ── the store ────────────────────────────────────────────────────────────
+
+
+def test_with_nothing_set_a_bound_is_the_one_asked_with():
+    assert device_limits.get("spim_head", (30.0, 25000.0)) == (30.0, 25000.0)
+    assert device_limits.entry("spim_head") is None and device_limits.history() == []
+
+
+def test_a_bound_set_is_the_bound_and_what_it_replaced_is_kept():
+    device_limits.apply("spim_head", 45, 25000, was=(30.0, 25000.0), by="ryan")
+    device_limits.apply("spim_head", 20, 25000, was=(45.0, 25000.0), by="ryan")
+    assert device_limits.get("spim_head", (30.0, 25000.0)) == (20.0, 25000.0)
+    assert device_limits.entry("spim_head")["by"] == "ryan"
+    hist = device_limits.history()
+    assert [(h["was_lo"], h["lo"]) for h in hist] == [(30.0, 45.0), (45.0, 20.0)]
+    # One bound set leaves the others the code's.
+    assert device_limits.get("focus", (-50.0, 250.0)) == (-50.0, 250.0)
+
+
+@pytest.mark.parametrize("lo,hi", [(5, 5), (10, 2), (float("nan"), 3), (0, float("inf"))])
+def test_a_bound_that_is_not_low_then_high_is_refused(lo, hi):
+    with pytest.raises(ValueError):
+        device_limits.apply("focus", lo, hi, was=(-50.0, 250.0))
+    assert device_limits.get("focus", (-50.0, 250.0)) == (-50.0, 250.0)
+
+
+def test_a_file_that_cannot_be_read_leaves_the_devices_their_own_bounds():
+    path = device_limits.limits_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("current: [not, a, mapping\n", encoding="utf-8")
+    assert device_limits.get("spim_head", (30.0, 25000.0)) == (30.0, 25000.0)
+    path.write_text("current:\n  spim_head: {lo: 90, hi: 10}\n", encoding="utf-8")
+    assert device_limits.get("spim_head", (30.0, 25000.0)) == (30.0, 25000.0)
+
+
+# ── the devices ──────────────────────────────────────────────────────────
+
+
+def test_the_head_is_held_to_a_floor_the_rig_has_lowered_and_one_it_has_raised():
+    fdrive = make_fdrive()
+    with pytest.raises(ValueError, match="outside hardware limits"):
+        fdrive.set(20.0)
+    device_limits.apply("spim_head", 10, 25000, was=fdrive.limits)
+    fdrive.set(20.0).wait(timeout=2)
+    assert fdrive.core._positions["FDrive"] == 20.0 and fdrive.limits == (10.0, 25000.0)
+    device_limits.apply("spim_head", 100, 25000, was=fdrive.limits)
+    with pytest.raises(ValueError, match="outside hardware limits"):
+        fdrive.set(30.0)
+
+
+def test_a_laser_line_is_held_to_the_power_the_rig_allows_it():
+    from gently.hardware.dispim.devices.optical import DiSPIMLightSource
+
+    assert DiSPIMLightSource.power_limits()[488] == (2.0, 6.0)
+    laser = DiSPIMLightSource.__new__(DiSPIMLightSource)
+    laser.core = make_core()
+    laser.core.setProperty = MagicMock()
+    with pytest.raises(ValueError, match="outside hard safety limit"):
+        laser.set_power_pct(488, 8.0)
+    device_limits.apply("laser_488", 2, 10, was=(2.0, 6.0))
+    laser.set_power_pct(488, 8.0)
+    assert DiSPIMLightSource.power_limits()[488] == (2.0, 10.0)
+    # The other lines are untouched.
+    assert DiSPIMLightSource.power_limits()[561] == (0.0, 100.0)
+
+
+def test_the_focus_piezo_galvo_and_led_ask_for_their_bound_too():
+    from gently.hardware.dispim.devices.optical import DiSPIMLED
+    from gently.hardware.dispim.devices.piezo import DiSPIMPiezo
+    from gently.hardware.dispim.devices.scanner import DiSPIMScanner
+    from gently.hardware.dispim.devices.stage import DiSPIMZstage
+
+    core = make_core()
+    device_limits.apply("focus", -80, 250, was=(-50.0, 250.0))
+    device_limits.apply("piezo", -50, 50, was=(-200.0, 200.0))
+    device_limits.apply("galvo", -1, 1, was=(-5.0, 5.0))
+    device_limits.apply("led", 1, 20, was=(1.0, 100.0))
+    assert DiSPIMZstage("ZStage", core).limits == (-80.0, 250.0)
+    assert DiSPIMPiezo("Piezo", core).limits == (-50.0, 50.0)
+    assert DiSPIMScanner("Scanner", core).limits == (-1.0, 1.0)
+    assert DiSPIMLED.intensity_limits() == (1.0, 20.0)
+
+
+# ── the route ────────────────────────────────────────────────────────────
+
+
+def _app(client=None, running=False):
+    server = MagicMock()
+    server.agent_bridge.agent.client = client
+    server.agent_bridge.agent.lightsheet_monitor = None
+    server.agent_bridge.agent.timelapse_orchestrator._status.value = (
+        "running" if running else "idle"
+    )
+    app = FastAPI()
+    app.include_router(create_router(server))
+    app.dependency_overrides[auth.require_control] = lambda: True
+    return TestClient(app)
+
+
+def _rig(head=114.6, p488=3.1):
+    client = MagicMock()
+    client.is_connected = True
+    client.get_fdrive = AsyncMock(return_value={"success": True, "position": head})
+    client.get_bottom_z = AsyncMock(return_value={"success": True, "position": 32.0})
+    client.get_led_status = AsyncMock(return_value={"success": True, "intensity_pct": 5})
+    client.get_laser_power = AsyncMock(return_value={"success": True, "pct": p488})
+    return client
+
+
+def test_the_page_is_told_every_bound_what_it_shipped_as_and_where_the_device_is():
+    body = _app(_rig()).get("/api/devices/limits").json()
+    rows = {r["key"]: r for r in body["limits"]}
+    assert {"spim_head", "spim_head_typed", "focus", "piezo", "galvo", "led"} <= set(rows)
+    assert {"laser_405", "laser_488", "laser_561", "laser_637"} <= set(rows)
+    head = rows["spim_head"]
+    assert (head["lo"], head["hi"], head["shipped_lo"], head["now"]) == (30.0, 25000.0, 30.0, 114.6)
+    assert (rows["laser_488"]["lo"], rows["laser_488"]["hi"]) == (2.0, 6.0)
+    assert body["running"] is False and body["last"] is None
+
+
+def test_it_answers_with_the_microscope_not_connected():
+    body = _app(None).get("/api/devices/limits").json()
+    assert body["success"] and all(r["now"] is None for r in body["limits"])
+
+
+def test_a_bound_set_from_the_page_binds_the_device_and_says_who():
+    app = _app(_rig())
+    r = app.post("/api/devices/limits", json={"key": "spim_head", "lo": 45, "hi": 25000})
+    assert r.status_code == 200, r.text
+    assert make_fdrive().limits == (45.0, 25000.0)
+    body = app.get("/api/devices/limits").json()
+    assert body["last"]["key"] == "spim_head" and body["last"]["was_lo"] == 30.0
+    # The typed-height floor is a bound like the others, and the head's read carries it.
+    assert (
+        app.post(
+            "/api/devices/limits", json={"key": "spim_head_typed", "lo": 500, "hi": 25000}
+        ).status_code
+        == 200
+    )
+    assert app.get("/api/devices/spim/fdrive").json()["goto_min"] == 500.0
+
+
+def test_no_bound_is_changed_while_a_run_is_going():
+    r = _app(_rig(), running=True).post(
+        "/api/devices/limits", json={"key": "spim_head", "lo": 45, "hi": 25000}
+    )
+    assert r.status_code == 409 and "run is going" in r.json()["detail"]
+    assert make_fdrive().limits == (30.0, 25000.0)
+
+
+def test_a_bound_that_would_leave_the_device_outside_it_is_refused():
+    app = _app(_rig(head=114.6, p488=5.0))
+    r = app.post("/api/devices/limits", json={"key": "spim_head", "lo": 200, "hi": 25000})
+    assert r.status_code == 409 and "114.6" in r.json()["detail"]
+    r = app.post("/api/devices/limits", json={"key": "laser_488", "lo": 2, "hi": 4})
+    assert r.status_code == 409 and "bring it inside" in r.json()["detail"]
+    assert device_limits.history() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"key": "no_such", "lo": 1, "hi": 2},
+        {"key": "focus", "lo": "low", "hi": 2},
+        {"key": "focus", "lo": 5, "hi": 5},
+    ],
+)
+def test_what_is_not_a_bound_is_400(payload):
+    assert _app(None).post("/api/devices/limits", json=payload).status_code == 400
+
+
+def test_the_card_is_in_scopes_rail_and_keeps_no_number_of_its_own():
+    from pathlib import Path
+
+    web = Path(__file__).resolve().parents[1] / "gently" / "ui" / "web"
+    html = (web / "templates" / "index.html").read_text(encoding="utf-8")
+    panel = (web / "static" / "js" / "panels" / "limits.js").read_text(encoding="utf-8")
+    rail = html[html.index('id="op-erail"') : html.index('class="op-panearea"')]
+    assert 'data-disclose="limits"' in rail and 'id="op-limits-host"' in rail
+    assert "panels/limits.js" in html
+    assert "/api/devices/limits" in panel
+    for shipped in ("25000", "2.0", "250"):
+        assert shipped not in panel

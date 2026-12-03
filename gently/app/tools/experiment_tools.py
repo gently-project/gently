@@ -270,12 +270,12 @@ def modify_parameters(embryo_id: str, changes: dict, reason: str, context: dict)
         if key not in changes or changes[key] is None:
             continue
         pct = changes[key]
-        lo, hi = DiSPIMLightSource.POWER_LIMITS_PCT.get(wl, (0.0, 100.0))
+        lo, hi = DiSPIMLightSource.power_limits().get(wl, (0.0, 100.0))
         if not (lo <= pct <= hi):
             return (
                 f"{key}={pct} outside hard safety limit "
-                f"[{lo}, {hi}]%. (Limit is baked into the device layer; "
-                f"change DiSPIMLightSource.POWER_LIMITS_PCT to retune.)"
+                f"[{lo}, {hi}]%. (The limit is the rig's: an operator sets it "
+                f"under Limits on Scope; it is not yours to change.)"
             )
 
     # Through the one door: the write, the record of who made it and why,

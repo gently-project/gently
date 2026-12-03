@@ -2795,3 +2795,23 @@ details.op-calfit-opts .cal-group { min-width: 0; flex-basis: 100%; }
 .op-sheet-lock label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .op-sheet-lock-says { font: 11px var(--op-mono); color: var(--op-ink-dim); }
 .op-sheet-lock-says:empty { display: none; }
+
+/* ── The devices' bounds (panels/limits.js): a row a bound, and under the one
+   being changed its two numbers, then the sentence of what changes. ── */
+.op-embryos .op-block-limits { flex: 0 0 auto; }
+.op-block-limits .op-cap { margin: 0; }
+.lim-row { display: grid; grid-template-columns: 68px 1fr auto auto; gap: 6px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--op-rule); font-size: 12px; }
+.lim-row:first-child { border-top: 0; }
+.lim-what { color: var(--op-ink-dim); text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.04em; }
+.lim-val { font: 11px var(--op-mono); color: var(--op-ink); white-space: nowrap; }
+.lim-val.is-own { text-decoration: underline dotted; text-underline-offset: 3px; }  /* the rig's, not the shipped one */
+.lim-val.lim-wide { grid-column: 2 / -1; font-family: var(--op-ui); color: var(--op-ink-dim); white-space: normal; }
+.lim-now { font: 10.5px var(--op-mono); color: var(--op-ink-dim); white-space: nowrap; }
+.lim-row .op-btn { padding: 0 4px; }
+.lim-edit { display: flex; flex-direction: column; gap: var(--op-2); padding: var(--op-2) 0 var(--op-3); }
+.lim-fields { display: flex; flex-wrap: wrap; align-items: center; gap: var(--op-2); font-size: 11px; color: var(--op-ink-dim); }
+.lim-fields .op-numbox { width: 76px; }
+.lim-warn { padding: 6px var(--op-2); border-left: 2px solid var(--op-warn); font-size: 12px; line-height: 1.45; }
+.lim-warn small { display: block; color: var(--op-ink-dim); }
+.lim-foot { display: flex; justify-content: flex-end; gap: var(--op-2); }
+.lim-last { margin-top: var(--op-2); font-size: 11px; color: var(--op-ink-dim); }

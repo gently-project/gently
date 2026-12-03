@@ -172,7 +172,7 @@ def _parse_laser_powers(raw) -> dict[int, float]:
         raise HTTPException(status_code=400, detail="laser_powers must be an object")
     from gently.hardware.dispim.devices.optical import DiSPIMLightSource
 
-    limits = DiSPIMLightSource.POWER_LIMITS_PCT
+    limits = DiSPIMLightSource.power_limits()
     out: dict[int, float] = {}
     for key, value in raw.items():
         if value is None or value == "":
@@ -283,6 +283,87 @@ def _registry_category_label(category_id: str) -> str:
 # F-drive's floor, so a typed 100 for 1000 would put the objectives on the
 # sample in one move. The page reads this with the F-drive (`goto_min`).
 FDRIVE_GOTO_MIN_UM = 1000.0
+
+
+def _fdrive_goto_min() -> float:
+    """The floor for a typed head height: the rig's own where one is set
+    (Limits, on Scope), else FDRIVE_GOTO_MIN_UM."""
+    from gently.core import device_limits
+    from gently.hardware.dispim.devices.piezo import F_DRIVE_MAX_UM
+
+    return device_limits.get("spim_head_typed", (FDRIVE_GOTO_MIN_UM, F_DRIVE_MAX_UM))[0]
+
+
+def _device_limit_rows() -> list[dict]:
+    """Every bound a device holds itself to, as the Limits card lists them:
+    the bound in force, the one the code ships with, and who set it if the
+    rig did. The keys are the ones the devices ask `device_limits` for."""
+    from gently.core import device_limits
+    from gently.hardware.dispim.devices.optical import DiSPIMLED, DiSPIMLightSource
+    from gently.hardware.dispim.devices.piezo import F_DRIVE_MAX_UM, F_DRIVE_MIN_UM, DiSPIMPiezo
+    from gently.hardware.dispim.devices.scanner import DiSPIMScanner
+    from gently.hardware.dispim.devices.stage import DiSPIMZstage
+
+    def shipped(cls) -> tuple[float, float]:
+        lo, hi = inspect.signature(cls.__init__).parameters["limits"].default
+        return (float(lo), float(hi))
+
+    table: list[tuple[str, str, str, tuple[float, float], str]] = [
+        (
+            "spim_head",
+            "SPIM head",
+            "µm",
+            (F_DRIVE_MIN_UM, F_DRIVE_MAX_UM),
+            "Lower is closer to the dish. The joystick is not held by this bound.",
+        ),
+        (
+            "spim_head_typed",
+            "Head, typed",
+            "µm",
+            (FDRIVE_GOTO_MIN_UM, F_DRIVE_MAX_UM),
+            "A height typed into the Head panel. Below the low bound the head "
+            "comes down by the steps.",
+        ),
+        ("focus", "Focus", "µm", DiSPIMZstage.DEFAULT_LIMITS_UM, "The bottom camera's focus."),
+        ("piezo", "Piezo", "µm", shipped(DiSPIMPiezo), "The imaging piezo on each side."),
+        ("galvo", "Galvo", "°", shipped(DiSPIMScanner), "The scanner mirror on each side."),
+        (
+            "led",
+            "LED",
+            "%",
+            DiSPIMLED.INTENSITY_LIMITS_PCT,
+            "Brightness. 0 is not one: it is Closed.",
+        ),
+    ]
+    table += [
+        (
+            f"laser_{wl}",
+            f"Laser {wl}",
+            "%",
+            DiSPIMLightSource.POWER_LIMITS_PCT.get(wl, (0.0, 100.0)),
+            "Higher power bleaches and can harm the embryos.",
+        )
+        for wl in sorted(DiSPIMLightSource.POWER_PROPERTY)
+    ]
+    rows = []
+    for key, label, unit, default, note in table:
+        lo, hi = device_limits.get(key, default)
+        own = device_limits.entry(key) or {}
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "unit": unit,
+                "note": note,
+                "lo": lo,
+                "hi": hi,
+                "shipped_lo": float(default[0]),
+                "shipped_hi": float(default[1]),
+                "by": own.get("by"),
+                "set_at": own.get("set_at"),
+            }
+        )
+    return rows
 
 
 def create_router(server) -> APIRouter:
@@ -1597,9 +1678,10 @@ def create_router(server) -> APIRouter:
     async def laser_limits():
         """Per-wavelength hard power bounds, so the UI cannot offer an illegal one.
 
-        Read straight off ``DiSPIMLightSource.POWER_LIMITS_PCT`` — a class
-        constant, no hardware needed, which is why this answers even with the
-        device layer down. The panel needs it before it can render a control:
+        Read off ``DiSPIMLightSource.power_limits()`` — the class constant, or
+        the rig's own bound where one is set; no hardware needed, which is why
+        this answers even with the device layer down. The panel needs it before
+        it can render a control:
         488 is limited to 2.0-6.0%, and a control hardcoded 0-100 in JS would
         invite a setting the device layer refuses (rule 4 in
         docs/architecture/PANELS.md).
@@ -1610,7 +1692,7 @@ def create_router(server) -> APIRouter:
             "success": True,
             "limits": {
                 str(wl): {"min": lo, "max": hi}
-                for wl, (lo, hi) in DiSPIMLightSource.POWER_LIMITS_PCT.items()
+                for wl, (lo, hi) in DiSPIMLightSource.power_limits().items()
             },
         }
 
@@ -2776,7 +2858,7 @@ def create_router(server) -> APIRouter:
         # The floor for a typed height travels with the read, so the page
         # shows the server's number and keeps none of its own.
         if isinstance(state, dict):
-            state = {**state, "goto_min": FDRIVE_GOTO_MIN_UM}
+            state = {**state, "goto_min": _fdrive_goto_min()}
         return state
 
     @router.get("/api/devices/stage/envelope")
@@ -3027,11 +3109,12 @@ def create_router(server) -> APIRouter:
         position = _num(payload.get("position"))
         if position is None:
             raise HTTPException(status_code=400, detail="position required")
-        if position < FDRIVE_GOTO_MIN_UM:
+        goto_min = _fdrive_goto_min()
+        if position < goto_min:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"a typed height stops at {FDRIVE_GOTO_MIN_UM:.0f} µm; "
+                    f"a typed height stops at {goto_min:.0f} µm; "
                     "below that, bring the head down with the steps"
                 ),
             )
@@ -3040,6 +3123,107 @@ def create_router(server) -> APIRouter:
         except Exception as exc:
             logger.exception("fdrive goto failed")
             raise HTTPException(status_code=502, detail=f"fdrive goto failed: {exc}") from exc
+
+    # ------------------------------------------------------------------
+    # The devices' bounds (gently/core/device_limits.py)
+    # ------------------------------------------------------------------
+
+    async def _device_limit_readings(keys) -> dict[str, float]:
+        """Where each bounded device is now, for those that can be read. A
+        device that cannot be is left out: its row says nothing of it."""
+        client = _resolve_client()
+        if client is None or not getattr(client, "is_connected", True):
+            return {}
+
+        async def one(key: str):
+            if key == "spim_head":
+                return (await client.get_fdrive()).get("position")
+            if key == "focus":
+                return (await client.get_bottom_z()).get("position")
+            if key == "led":
+                return (await client.get_led_status()).get("intensity_pct")
+            if key.startswith("laser_"):
+                return (await client.get_laser_power(int(key[6:]))).get("pct")
+            return None
+
+        async def safe(key: str):
+            try:
+                value = _num(await asyncio.wait_for(one(key), timeout=3.0))
+            except Exception as exc:
+                logger.debug("limits: %s not read: %s", key, exc)
+                value = None
+            return key, value
+
+        got = await asyncio.gather(*(safe(k) for k in keys))
+        return {k: v for k, v in got if v is not None}
+
+    def _a_run_is_going() -> bool:
+        try:
+            status = getattr(getattr(_running_orchestrator(), "_status", None), "value", None)
+        except HTTPException:
+            return False
+        return status in ("running", "paused")
+
+    @router.get("/api/devices/limits")
+    async def device_limits_get():
+        """Every bound a device holds itself to: what it is, what the code
+        ships with, who set it if the rig did, and where the device is now.
+        Read-only. Answers with the device layer down (no readings then)."""
+        from gently.core import device_limits
+
+        rows = _device_limit_rows()
+        now = await _device_limit_readings([r["key"] for r in rows])
+        for r in rows:
+            r["now"] = now.get(r["key"])
+        hist = device_limits.history()
+        return {
+            "success": True,
+            "limits": rows,
+            "running": _a_run_is_going(),
+            "last": hist[-1] if hist else None,
+        }
+
+    @router.post("/api/devices/limits", dependencies=[Depends(require_control)])
+    async def device_limits_set(request: Request, payload: dict = Body(...)):  # noqa: B008
+        """Set one bound: {key, lo, hi}. The device holds its next move to it.
+
+        Refused while a run is going, and where the new bound would leave the
+        device outside it: a head below its own floor, a laser above its own
+        ceiling. Kept with who set it and what it replaced.
+        """
+        from gently.core import device_limits
+
+        rows = {r["key"]: r for r in _device_limit_rows()}
+        row = rows.get(str(payload.get("key")))
+        if row is None:
+            raise HTTPException(status_code=400, detail=f"no such bound: {payload.get('key')!r}")
+        lo, hi = _num(payload.get("lo")), _num(payload.get("hi"))
+        if lo is None or hi is None:
+            raise HTTPException(status_code=400, detail="lo and hi must be numbers")
+        if _a_run_is_going():
+            raise HTTPException(
+                status_code=409, detail="A run is going: bounds cannot be changed until it ends."
+            )
+        key, unit = row["key"], row["unit"]
+        now = (await _device_limit_readings([key])).get(key)
+        if now is not None and not (lo <= now <= hi):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{row['label']} is at {now:g} {unit}, outside {lo:g} to {hi:g} {unit}: "
+                    "bring it inside the new bound first."
+                ),
+            )
+        try:
+            change = device_limits.apply(
+                key, lo, hi, was=(row["lo"], row["hi"]), by=_who(request).get("by")
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            logger.exception("device bound not written")
+            raise HTTPException(status_code=500, detail=f"the bound was not kept: {exc}") from exc
+        return {"success": True, "change": change}
 
     # ------------------------------------------------------------------
     # Acquisition

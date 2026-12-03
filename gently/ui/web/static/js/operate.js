@@ -4408,6 +4408,13 @@ const OperateManager = (function () {
         if (!$('op-bfref-host')) return;
         _bfRefsMounted = true;
         BrightfieldRefs.mount('op-bfref-host', { onChange: () => renderPlan() });
+        // The devices' bounds, in the same rail (panels/limits.js). Read again
+        // whenever its card is opened: where each device is has moved since.
+        if (typeof LimitsPanel !== 'undefined' && $('op-limits-host')) {
+            LimitsPanel.mount('op-limits-host', { summary: 'op-limits-summary' });
+            const t = document.querySelector('#op-limits-card [data-disclose-toggle]');
+            if (t) t.addEventListener('click', () => LimitsPanel.refresh());
+        }
     }
 
     // The fields list, in the rail beside every instrument surface and in

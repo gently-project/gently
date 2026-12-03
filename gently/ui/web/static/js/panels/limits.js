@@ -1,0 +1,182 @@
+/**
+ * The bounds the devices hold themselves to, and the way to change one.
+ *
+ *     LimitsPanel.mount('op-limits-host', { summary: 'op-limits-summary' });
+ *
+ * Each bound was a constant in the device layer: the SPIM head's floor, the
+ * focus range, each laser line's power. A bound found wrong at the bench
+ * could only be changed in source. Here they are listed in one card on
+ * Scope, each with where the device is now, and each can be set.
+ *
+ * The server owns all of it (GET/POST /api/devices/limits): which bounds
+ * there are, what they are, whether one may be changed now. This draws what
+ * it is told and keeps no number of its own. A change is two presses: the
+ * numbers, then a line saying what was and what will be.
+ *
+ * The XY stage is not in the list the server gives: its region has an editor
+ * of its own on the map, with a history, and a second way to set it would be
+ * a second thing to keep in step. The card points there.
+ */
+const LimitsPanel = (() => {
+    'use strict';
+
+    const URL = '/api/devices/limits';
+
+    let host = null;
+    let summary = null;
+    let data = { limits: [], running: false, last: null };
+    let editing = null;       // the key whose row is open
+    let confirming = null;    // {lo, hi} typed and waiting for the second press
+    let failed = '';          // why the last set was refused, in the server's words
+    let busy = false;
+
+    const $ = id => document.getElementById(id);
+    const esc = s => (typeof escapeHtml === 'function') ? escapeHtml(String(s == null ? '' : s)) : String(s == null ? '' : s);
+    const n = v => (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
+    const fmt = v => (n(v) == null ? '?' : String(Math.round(n(v) * 100) / 100).replace('-', '−'));
+    const range = (r, lo, hi) => `${fmt(lo)} … ${fmt(hi)} ${esc(r.unit)}`;
+
+    /** What a change does, in a sentence: which end moves, and which way. */
+    function changeWords(r, lo, hi) {
+        const parts = [];
+        if (lo !== r.lo) parts.push(`low bound ${fmt(r.lo)} → ${fmt(lo)} ${r.unit}`);
+        if (hi !== r.hi) parts.push(`high bound ${fmt(r.hi)} → ${fmt(hi)} ${r.unit}`);
+        return parts.length ? parts.join(', ') : 'no change';
+    }
+
+    /** Why these numbers cannot be asked for, or '' — the server checks again. */
+    function problem(r, lo, hi) {
+        if (lo == null || hi == null) return 'Both bounds are numbers.';
+        if (lo >= hi) return 'The low bound must be below the high bound.';
+        if (n(r.now) != null && (r.now < lo || r.now > hi)) {
+            return `${r.label} is at ${fmt(r.now)} ${r.unit}, outside that: bring it inside first.`;
+        }
+        return '';
+    }
+
+    function rowHtml(r) {
+        const own = r.set_at ? ` title="Set ${esc(r.set_at)}${r.by ? ' by ' + esc(r.by) : ''}; shipped as ${fmt(r.shipped_lo)} … ${fmt(r.shipped_hi)} ${esc(r.unit)}"` : '';
+        const now = n(r.now) != null ? `now ${fmt(r.now)}` : '';
+        const open = editing === r.key;
+        const head = `<div class="lim-row" data-k="${esc(r.key)}">
+            <span class="lim-what" title="${esc(r.note)}">${esc(r.label)}</span>
+            <span class="lim-val${r.set_at ? ' is-own' : ''}"${own}>${range(r, r.lo, r.hi)}</span>
+            <span class="lim-now">${now}</span>
+            <button class="op-btn op-btn-quiet" type="button" data-lim-edit="${esc(r.key)}"
+                    ${data.running || busy ? 'disabled' : ''} aria-expanded="${open}">${open ? 'Close' : 'Edit'}</button>
+          </div>`;
+        if (!open) return head;
+        if (confirming) {
+            return head + `<div class="lim-edit">
+                <div class="lim-warn">${esc(r.label)}: ${esc(changeWords(r, confirming.lo, confirming.hi))}.
+                  <small>${esc(r.note)} Every move after this is held to the new bound.</small></div>
+                <div class="lim-foot">
+                  <button class="op-btn" type="button" data-lim-back>Back</button>
+                  <button class="op-btn op-btn-primary" type="button" data-lim-set ${busy ? 'disabled' : ''}>Set ${range(r, confirming.lo, confirming.hi)}</button>
+                </div></div>`;
+        }
+        // "Where it is" as the low bound: the head brought down by the steps,
+        // watching the picture, is the bound a person has just verified.
+        const here = r.key === 'spim_head' && n(r.now) != null
+            ? `<button class="op-btn op-btn-quiet" type="button" data-lim-here title="Make where the head is now its floor">Floor = where it is</button>` : '';
+        return head + `<div class="lim-edit">
+            <div class="lim-fields">
+              <label>Low <input class="op-numbox" type="number" step="any" data-lim-lo value="${esc(r.lo)}"></label>
+              <label>High <input class="op-numbox" type="number" step="any" data-lim-hi value="${esc(r.hi)}"></label>
+              <span class="op-unit">${esc(r.unit)}</span>${here}
+            </div>
+            <div class="op-cap">${esc(r.note)} Shipped as ${range(r, r.shipped_lo, r.shipped_hi)}.</div>
+            ${failed ? `<div class="op-cap op-cap-warn" role="alert">${esc(failed)}</div>` : ''}
+            <div class="lim-foot">
+              <button class="op-btn op-btn-primary" type="button" data-lim-next>Review change</button>
+            </div></div>`;
+    }
+
+    function render() {
+        if (summary) {
+            const pick = k => data.limits.find(r => r.key === k);
+            const head = pick('spim_head'), focus = pick('focus'), l488 = pick('laser_488');
+            summary.textContent = [
+                head ? `head floor ${fmt(head.lo)} ${head.unit}` : '',
+                focus ? `focus ${fmt(focus.lo)}…${fmt(focus.hi)} ${focus.unit}` : '',
+                l488 ? `488 at ${fmt(l488.lo)}…${fmt(l488.hi)} %` : '',
+            ].filter(Boolean).join(' · ') || 'not read';
+        }
+        if (!host) return;
+        const last = data.last
+            ? `Last changed: ${esc((data.limits.find(r => r.key === data.last.key) || {}).label || data.last.key)} `
+              + `${fmt(data.last.was_lo)} … ${fmt(data.last.was_hi)} → ${fmt(data.last.lo)} … ${fmt(data.last.hi)}, `
+              + `${esc(String(data.last.set_at || '').replace('T', ' '))}${data.last.by ? ', by ' + esc(data.last.by) : ''}`
+            : 'No bound has been changed on this rig: these are the ones the code ships with.';
+        host.innerHTML = data.limits.map(rowHtml).join('')
+            + `<div class="lim-row"><span class="lim-what">XY stage</span>
+                 <span class="lim-val lim-wide" title="The XY region has its own editor, with its history">its region is set on Map → Edit region</span></div>`
+            + `<div class="lim-last">${data.running ? '<span class="op-cap-warn">A run is going: bounds cannot be changed until it ends.</span>' : last}</div>`;
+    }
+
+    async function refresh() {
+        try {
+            const r = await fetch(URL);
+            if (!r.ok) throw new Error(String(r.status));
+            const d = await r.json();
+            data = { limits: d.limits || [], running: !!d.running, last: d.last || null };
+        } catch (e) {
+            console.debug('limits not read', e);
+        }
+        render();
+    }
+
+    async function set(key, lo, hi) {
+        busy = true; render();
+        try {
+            const r = await fetch(URL, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key, lo, hi }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.detail || `refused (${r.status})`);
+            failed = ''; editing = null; confirming = null;
+            if (typeof showGentlyToast === 'function') showGentlyToast('Bound set: every move after this is held to it');
+        } catch (e) {
+            failed = e.message || String(e); confirming = null;
+        } finally {
+            busy = false;
+        }
+        await refresh();
+    }
+
+    function onClick(e) {
+        const t = e.target.closest('button');
+        if (!t || !host.contains(t)) return;
+        const row = data.limits.find(r => r.key === editing);
+        if (t.dataset.limEdit) {
+            editing = editing === t.dataset.limEdit ? null : t.dataset.limEdit;
+            confirming = null; failed = '';
+            render();
+        } else if (t.dataset.limHere !== undefined && row) {
+            const lo = host.querySelector('[data-lim-lo]');
+            if (lo) lo.value = row.now;
+        } else if (t.dataset.limNext !== undefined && row) {
+            const lo = n(host.querySelector('[data-lim-lo]').value), hi = n(host.querySelector('[data-lim-hi]').value);
+            failed = problem(row, lo, hi) || (lo === row.lo && hi === row.hi ? 'That is the bound it has.' : '');
+            confirming = failed ? null : { lo, hi };
+            render();
+        } else if (t.dataset.limBack !== undefined) {
+            confirming = null; render();
+        } else if (t.dataset.limSet !== undefined && row && confirming) {
+            set(row.key, confirming.lo, confirming.hi);
+        }
+    }
+
+    function mount(hostId, opts) {
+        host = $(hostId);
+        if (!host) return;
+        summary = opts && opts.summary ? $(opts.summary) : null;
+        host.addEventListener('click', onClick);
+        refresh();
+    }
+
+    return { mount, refresh, changeWords, problem };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = LimitsPanel;

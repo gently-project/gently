@@ -10,6 +10,7 @@ import numpy as np
 import pymmcore
 from ophyd.status import Status
 
+from gently.core import device_limits
 from gently.exceptions import HardwareError, StageMovementError
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ class DiSPIMScanner:
 
     @property
     def limits(self):
-        return self._limits
+        return device_limits.get("galvo", self._limits)
 
     def set(self, position):
         """Move scanner to position [a, b] - called by bps.mv()"""
@@ -120,10 +121,11 @@ class DiSPIMScanner:
             b_pos = float(b_pos)
 
             # Safety checks
-            if not (self._limits[0] <= a_pos <= self._limits[1]):
-                raise ValueError(f"A position {a_pos} outside limits {self._limits}")
-            if not (self._limits[0] <= b_pos <= self._limits[1]):
-                raise ValueError(f"B position {b_pos} outside limits {self._limits}")
+            limits = self.limits
+            if not (limits[0] <= a_pos <= limits[1]):
+                raise ValueError(f"A position {a_pos} outside limits {limits}")
+            if not (limits[0] <= b_pos <= limits[1]):
+                raise ValueError(f"B position {b_pos} outside limits {limits}")
 
             status = Status(obj=self, timeout=5)
 

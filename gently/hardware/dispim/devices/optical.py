@@ -9,6 +9,8 @@ from collections import OrderedDict
 import pymmcore
 from ophyd.status import Status
 
+from gently.core import device_limits
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,6 +31,13 @@ class DiSPIMLED:
     # brightness: the controller reports 0 for "off", so dark is `Closed`.
     INTENSITY_PROPERTY = "LED Intensity(%)"
     INTENSITY_LIMITS_PCT = (1, 100)
+
+    @classmethod
+    def intensity_limits(cls) -> tuple[float, float]:
+        """The brightness bounds in force: the rig's own where set
+        (gently/core/device_limits.py), else ``INTENSITY_LIMITS_PCT``."""
+        return device_limits.get("led", cls.INTENSITY_LIMITS_PCT)
+
     # What the LED is set to when the device layer creates it. The controller
     # powers up holding its own number (50 % on this rig), and the bottom
     # camera's panel read that back as if it were a choice. The rig's
@@ -85,7 +94,7 @@ class DiSPIMLED:
         ValueError
             If ``pct`` is not a whole number within :attr:`INTENSITY_LIMITS_PCT`.
         """
-        lo, hi = self.INTENSITY_LIMITS_PCT
+        lo, hi = self.intensity_limits()
         try:
             value = float(pct)
         except (TypeError, ValueError):
@@ -149,9 +158,10 @@ class DiSPIMLightSource:
        device-layer setter. This is the bottom line of safety; any
        orchestrator-level rule must stay within these bounds.
 
-    Adjust ``POWER_LIMITS_PCT`` here (single source of truth) if a future
-    experiment requires a different range. Bounds cannot be bypassed at
-    runtime.
+    ``POWER_LIMITS_PCT`` is what the rig starts from. An operator can set
+    another range for the rig from Limits on Scope
+    (gently/core/device_limits.py); :meth:`power_limits` is the range in
+    force. No plan, tool or agent can.
     """
 
     # Per-wavelength MM property labels on the Coherent Scientific Remote
@@ -174,6 +184,15 @@ class DiSPIMLightSource:
         561: (0.0, 100.0),
         637: (0.0, 100.0),
     }
+
+    @classmethod
+    def power_limits(cls) -> dict[int, tuple[float, float]]:
+        """Each line's power bounds in force: the rig's own where set
+        (gently/core/device_limits.py), else ``POWER_LIMITS_PCT``."""
+        return {
+            wl: device_limits.get(f"laser_{wl}", cls.POWER_LIMITS_PCT.get(wl, (0.0, 100.0)))
+            for wl in cls.POWER_PROPERTY
+        }
 
     def __init__(self, core: pymmcore.CMMCore, name: str = "Laser", group_name: str | None = None):
         self.core = core
@@ -243,12 +262,11 @@ class DiSPIMLightSource:
                 f"Available: {sorted(self.POWER_PROPERTY.keys())}"
             )
 
-        lo, hi = self.POWER_LIMITS_PCT.get(wavelength, (0.0, 100.0))
+        lo, hi = self.power_limits()[wavelength]
         if not (lo <= pct <= hi):
             raise ValueError(
                 f"{wavelength}nm power {pct}% outside hard safety limit "
-                f"[{lo}, {hi}]%. Adjust DiSPIMLightSource.POWER_LIMITS_PCT "
-                f"to change this bound (in source — not at runtime)."
+                f"[{lo}, {hi}]%. The bound is the rig's to set: Limits, on Scope."
             )
 
         prop = self.POWER_PROPERTY[wavelength]
