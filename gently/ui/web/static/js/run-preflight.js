@@ -223,6 +223,15 @@ const RunPreflight = (() => {
             }
         }
 
+        // ── the LED: what a loaded plan was saved with, against what it is at ──
+        // The run is lit at what the LED is at. A plan loaded with another
+        // brightness changes nothing by itself: it is said, with the press.
+        if (plan.bf.enabled && plan.bf.light === 'led' && ctx.ledAsked != null
+            && ctx.ledNow != null && ctx.ledNow !== ctx.ledAsked) {
+            add('warn', `The loaded plan was saved with the LED at ${ctx.ledAsked} %; the LED is at ${ctx.ledNow} %, and the run uses that.`,
+                [{ action: 'led-asked', label: `Set the LED to ${ctx.ledAsked} %` }]);
+        }
+
         // ── the overview's dark and flat ──
         if (plan.bf.enabled && ctx.refs && ctx.refs.have === false) {
             add('warn', `${volumes ? 'Overview' : 'Brightfield'}: no dark and flat yet, so the frames cannot be corrected.`,
