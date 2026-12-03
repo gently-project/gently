@@ -190,6 +190,7 @@ const SettingsTab = (function () {
             if (block) { host.appendChild(block); block.hidden = false; }
             // Where each device is has moved since the page loaded.
             if (block && block.id === 'settings-block-limits' && typeof LimitsPanel !== 'undefined') LimitsPanel.refresh();
+            if (block && block.id === 'settings-block-spimcentre' && typeof OperateManager !== 'undefined') OperateManager.wireAlignment();
         });
         body.scrollTop = 0;
     }

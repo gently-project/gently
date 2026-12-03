@@ -2256,6 +2256,8 @@ body.ux-v2 .app-main:has(> #devices-content.active) > .v2-strip { display: none;
     margin-top: 2px;
     gap: 0;
 }
+/* Focus in a panel of its own: no rule above it to part it from a stage it is no longer under. */
+#op-focus-panel .op-gauge-sub { border-top: 0; padding-top: 0; margin-top: 0; }
 .op-gauge-sub .op-gauge-head { align-items: center; gap: 6px; }
 .op-gauge-sub .op-gauge-name { flex: 0 0 46px; }
 .op-gauge-sub .op-gauge-read { flex: none; }
@@ -2268,7 +2270,9 @@ body.ux-v2 .app-main:has(> #devices-content.active) > .v2-strip { display: none;
 .op-centre { border-top: 1px dashed var(--op-rule); padding-top: 6px; margin-top: 2px; }
 .op-centre .op-cap { flex: 1 1 auto; white-space: nowrap; }
 .op-centre-verbs { display: inline-flex; gap: 4px; margin-left: auto; }
-#op-stage-panel .al-history { margin-top: 2px; }
+/* The SPIM centre is in Settings: no rule above it, and no wider than its words. */
+#settings-block-spimcentre { max-width: 560px; }
+#settings-block-spimcentre .op-centre { border-top: 0; padding-top: 0; margin-top: 6px; }
 
 /* ── a small window: one column, and the page scrolls ────────────────────────
    Below about 1060 px of room there is no place for three zones side by

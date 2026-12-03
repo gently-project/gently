@@ -110,9 +110,11 @@ const LimitsPanel = (() => {
         }
         if (dlg && dlg.open) {
             const rows = data.limits.filter(r => dlgKeys.includes(r.key));
-            dlg.querySelector('[data-lim-body]').innerHTML = (rows.length
-                ? rows.map(rowHtml).join('')
-                : '<div class="op-cap">Not read: these show once the microscope is connected.</div>')
+            // The XY region is read from the stage, not from the rig's file: with
+            // the microscope not connected it is missing, and that is said.
+            const unread = dlgKeys.some(k => !rows.some(r => r.key === k));
+            dlg.querySelector('[data-lim-body]').innerHTML = rows.map(rowHtml).join('')
+                + (unread ? `<div class="op-cap op-cap-warn">${dlgKeys.some(k => k.startsWith('xy_')) ? 'The XY region' : 'A bound here'} is not read: the microscope is not connected.</div>` : '')
                 + (data.running ? `<div class="lim-last">${RUNNING}</div>` : '');
         }
     }

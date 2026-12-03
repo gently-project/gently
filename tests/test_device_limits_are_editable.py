@@ -211,7 +211,8 @@ def test_the_list_is_in_settings_and_each_panel_opens_its_own_bounds():
     assert any(s.block == "settings-block-limits" for s in SETTINGS)
     scope = html[html.index('id="op-erail"') : html.index('id="op-pane-acquire"')]
     assert "op-limits-card" not in html
-    for keys in ("spim_head,spim_head_typed", "xy_x,xy_y,focus", "galvo,piezo"):
+    # Focus is a panel of its own, with its own button; Stage opens the XY region only.
+    for keys in ("spim_head,spim_head_typed", "xy_x,xy_y", "focus", "galvo,piezo"):
         assert f'data-limits-open="{keys}"' in scope
     assert 'data-limits-open="led,laser_405,laser_488,laser_561,laser_637"' in light
     # Every key a panel opens is a bound the server lists.
@@ -224,6 +225,11 @@ def test_the_list_is_in_settings_and_each_panel_opens_its_own_bounds():
 
     assert "panels/limits.js" in html and "/api/devices/limits" in panel
     assert "showModal()" in panel
+    assert "is not read: the microscope is not connected" in panel
+    focus = scope[scope.index('id="op-focus-panel"') :]
+    assert 'id="op-gauge-bz"' in focus and scope.index('id="op-stage-panel"') < scope.index(
+        'id="op-focus-panel"'
+    )
     for shipped in ("25000", "2.0", "250"):
         assert shipped not in panel
 
