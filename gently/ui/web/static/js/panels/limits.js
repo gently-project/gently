@@ -13,9 +13,10 @@
  * it is told and keeps no number of its own. A change is two presses: the
  * numbers, then a line saying what was and what will be.
  *
- * The XY stage is not in the list the server gives: its region has an editor
- * of its own on the map, with a history, and a second way to set it would be
- * a second thing to keep in step. The card points there.
+ * The XY region is in the list as two bounds, one an axis, and is set
+ * through the same door as the map's editor (its store, its history, its
+ * refusals): typed here, walked there, one region. With the stage not read
+ * there is no region to show, and the card says so.
  */
 const LimitsPanel = (() => {
     'use strict';
@@ -109,8 +110,8 @@ const LimitsPanel = (() => {
               + `${esc(String(data.last.set_at || '').replace('T', ' '))}${data.last.by ? ', by ' + esc(data.last.by) : ''}`
             : 'No bound has been changed on this rig: these are the ones the code ships with.';
         host.innerHTML = data.limits.map(rowHtml).join('')
-            + `<div class="lim-row"><span class="lim-what">XY stage</span>
-                 <span class="lim-val lim-wide" title="The XY region has its own editor, with its history">its region is set on Map → Edit region</span></div>`
+            + (data.limits.some(r => r.key === 'xy_x') ? '' : `<div class="lim-row"><span class="lim-what">XY stage</span>
+                 <span class="lim-val lim-wide">not read: the region shows once the microscope is connected</span></div>`)
             + `<div class="lim-last">${data.running ? '<span class="op-cap-warn">A run is going: bounds cannot be changed until it ends.</span>' : last}</div>`;
     }
 

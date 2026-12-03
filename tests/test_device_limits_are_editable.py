@@ -205,3 +205,66 @@ def test_the_card_is_in_scopes_rail_and_keeps_no_number_of_its_own():
     assert "/api/devices/limits" in panel
     for shipped in ("25000", "2.0", "250"):
         assert shipped not in panel
+
+
+# ── the XY region, in the same card ──────────────────────────────────────
+
+
+def _xy_rig():
+    client = _rig()
+    box = {"x_min": -2252.1, "x_max": 983.0, "y_min": -1677.0, "y_max": 586.6}
+    client.get_stage_envelope = AsyncMock(
+        return_value={
+            "success": True,
+            "software": box,
+            "position": {"x": -124.0, "y": -355.0},
+            "applied_at": "2026-12-03T15:42:10",
+        }
+    )
+    client.set_stage_envelope = AsyncMock(return_value={"success": True})
+    return client
+
+
+def test_the_xy_region_is_two_more_bounds_with_where_the_stage_is():
+    rows = {r["key"]: r for r in _app(_xy_rig()).get("/api/devices/limits").json()["limits"]}
+    assert (rows["xy_x"]["lo"], rows["xy_x"]["hi"], rows["xy_x"]["now"]) == (-2252.1, 983.0, -124.0)
+    assert rows["xy_x"]["set_at"] == "2026-12-03T15:42:10"
+    assert (rows["xy_y"]["lo"], rows["xy_y"]["hi"], rows["xy_y"]["now"]) == (-1677.0, 586.6, -355.0)
+    # With the stage not read there is no region to show, and the rest still answers.
+    assert "xy_x" not in {
+        r["key"] for r in _app(_rig()).get("/api/devices/limits").json()["limits"]
+    }
+
+
+def test_one_axis_set_from_the_card_goes_through_the_regions_own_door(monkeypatch):
+    from gently.core import settings_history
+
+    monkeypatch.setattr(settings_history, "record_diff", MagicMock())
+    client = _xy_rig()
+    r = _app(client).post("/api/devices/limits", json={"key": "xy_y", "lo": -1500, "hi": 500})
+    assert r.status_code == 200, r.text
+    # The other axis is sent as it was: one region, set whole.
+    client.set_stage_envelope.assert_awaited_once_with(
+        x_min=-2252.1, x_max=983.0, y_min=-1500.0, y_max=500.0
+    )
+    assert settings_history.record_diff.call_args.kwargs["via"] == "Scope: Limits"
+    assert device_limits.history() == []  # the region keeps its own history
+
+
+def test_the_stages_refusal_is_the_cards_and_a_run_still_holds_the_region():
+    client = _xy_rig()
+    client.set_stage_envelope = AsyncMock(
+        return_value={"success": False, "error": "the stage is outside that region"}
+    )
+    r = _app(client).post("/api/devices/limits", json={"key": "xy_x", "lo": 0, "hi": 900})
+    assert r.status_code == 409 and "outside that region" in r.json()["detail"]
+    r = _app(_xy_rig(), running=True).post(
+        "/api/devices/limits", json={"key": "xy_x", "lo": -2000, "hi": 900}
+    )
+    assert r.status_code == 409 and "run is going" in r.json()["detail"]
+    assert (
+        _app(_xy_rig())
+        .post("/api/devices/limits", json={"key": "xy_x", "lo": 5, "hi": 5})
+        .status_code
+        == 400
+    )
