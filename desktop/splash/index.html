@@ -27,9 +27,19 @@
   .mark::after{content:"";position:absolute;inset:0;margin:auto;width:20px;height:20px;border-radius:50%;
     background:var(--accent);box-shadow:0 0 20px var(--accent)}
   .wordmark{font-size:26px;font-weight:700;letter-spacing:-.02em}
-  .spin{width:26px;height:26px;border-radius:50%;border:2.5px solid rgba(135,146,163,.25);
-    border-top-color:var(--accent);animation:spin .8s linear infinite}
-  @keyframes spin{to{transform:rotate(360deg)}}
+  /* The wait, as an embryo: one cell to a worm turning in its shell, every 14 s. */
+  .egg{width:112px;height:76px;overflow:visible}
+  .egg .shell{fill:rgba(91,140,255,.05);stroke:rgba(135,146,163,.45);stroke-width:1.2}
+  .egg g{opacity:0;animation:stage 14s linear infinite;animation-delay:calc(var(--i)*2s)}
+  .egg g *{fill:rgba(91,140,255,.22);stroke:var(--accent);stroke-width:1.2}
+  .egg .worm path{fill:none;stroke-width:6;stroke-linecap:round;transform-origin:56px 38px;
+    animation:twitch 1s ease-in-out infinite}
+  @keyframes stage{0%{opacity:0}2%,13%{opacity:1}15%,100%{opacity:0}}
+  @keyframes twitch{0%,100%{transform:rotate(0)}30%{transform:rotate(7deg)}60%{transform:rotate(-5deg)}}
+  @media (prefers-reduced-motion:reduce){
+    .egg g,.egg .worm path{animation:none}
+    .egg .worm{opacity:1}
+  }
   .status{color:var(--muted);font-size:13.5px;min-height:18px;letter-spacing:.01em}
   .foot{position:fixed;bottom:20px;color:#57616f;font-size:11.5px}
 </style>
@@ -37,7 +47,16 @@
 <body>
   <div class="mark"></div>
   <div class="wordmark">Gently</div>
-  <div class="spin"></div>
+  <svg class="egg" viewBox="0 0 112 76" role="img" aria-label="Loading">
+    <ellipse class="shell" cx="56" cy="38" rx="52" ry="34"/>
+    <g style="--i:0"><ellipse cx="56" cy="38" rx="44" ry="27"/></g>
+    <g style="--i:1"><ellipse cx="41" cy="38" rx="28" ry="26"/><ellipse cx="82" cy="38" rx="18" ry="21"/></g>
+    <g style="--i:2"><circle cx="32" cy="38" r="19"/><circle cx="57" cy="24" r="16"/><circle cx="60" cy="53" r="15"/><circle cx="86" cy="39" r="14"/></g>
+    <g style="--i:3"><circle cx="24" cy="38" r="9"/><circle cx="38" cy="25" r="9"/><circle cx="38" cy="51" r="9"/><circle cx="53" cy="38" r="9"/><circle cx="56" cy="19" r="8"/><circle cx="56" cy="57" r="8"/><circle cx="70" cy="28" r="8"/><circle cx="70" cy="48" r="8"/><circle cx="85" cy="38" r="8"/><circle cx="84" cy="22" r="6"/><circle cx="84" cy="54" r="6"/><circle cx="97" cy="38" r="5"/></g>
+    <g style="--i:4"><path d="M14 38C14 20 36 12 58 13C82 14 100 22 100 38C100 52 84 62 62 60C52 59 50 50 42 52C28 56 14 52 14 38Z"/></g>
+    <g style="--i:5"><path d="M14 36C14 18 38 11 60 12C84 13 100 22 100 38C100 54 84 64 66 62C56 61 56 44 46 42C36 40 14 50 14 36Z"/></g>
+    <g class="worm" style="--i:6"><path d="M20 30C30 14 78 12 92 30C102 44 86 60 66 58C44 56 32 46 44 36C54 28 72 32 70 42"/></g>
+  </svg>
   <div class="status" id="status">Starting the backend…</div>
   <div class="foot">microscopy agent · desktop</div>
 <script>

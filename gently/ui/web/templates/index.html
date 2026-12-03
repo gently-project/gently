@@ -1904,7 +1904,7 @@
     <!-- Device-layer boot banner (boot-banner.js) — non-modal, follows MMCore
          startup from any tab; the Devices panel is the on-demand full console. -->
     <div id="gently-boot-banner" class="boot-banner" hidden>
-        <span class="boot-banner-dot" aria-hidden="true"></span>
+        <span class="boot-banner-dot" aria-hidden="true">{% include '_embryo.html' %}</span>
         <span class="boot-banner-text" id="boot-banner-text"></span>
         <button type="button" class="boot-banner-btn" id="boot-banner-details" hidden>Details</button>
         <button type="button" class="boot-banner-btn" id="boot-banner-retry" hidden>Retry</button>

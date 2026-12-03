@@ -10735,13 +10735,38 @@ body.modal-open {
 /* The rig coming up, or down, on the header chip. "Scope offline" is true
    during a boot but says nothing about whether to wait — these two states do,
    and they cost no space because the chip is always there. */
-.status-dot.booting {
-    background: var(--accent-amber);
+.status-dot.booting,
+.boot-banner.booting .boot-banner-dot {
+    width: 24px;
+    height: 16px;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
     opacity: 1;
-    animation: rig-booting 1.4s ease-in-out infinite;
+    color: var(--accent-amber);
 }
-@keyframes rig-booting { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { .status-dot.booting { animation: none; } }
+.status-dot.booting::after { content: none; }
+/* The wait, as an embryo (_embryo.html): one cell to a worm turning in its
+   shell, a stage a second, where the warming-up dot was. */
+.egg { display: none; width: 100%; height: 100%; overflow: visible; }
+.status-dot.booting .egg, .boot-banner.booting .egg { display: block; }
+.egg * { fill: none; stroke: currentColor; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.egg .shell { opacity: 0.45; }
+.egg g { opacity: 0; animation: egg-stage 7s linear infinite; animation-delay: calc(var(--i) * 1s); }
+.egg g * { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.egg .worm path {
+    fill: none;
+    stroke-width: 1.6px;
+    stroke-linecap: round;
+    transform-origin: 56px 38px;
+    animation: egg-twitch 1s ease-in-out infinite;
+}
+@keyframes egg-stage { 0% { opacity: 0; } 2%, 13% { opacity: 1; } 15%, 100% { opacity: 0; } }
+@keyframes egg-twitch { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(7deg); } 60% { transform: rotate(-5deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .egg g, .egg .worm path { animation: none; }
+    .egg .worm { opacity: 1; }
+}
 .status-dot.down { background: var(--accent-red); opacity: 1; }
 
 /* XY limits switch on the Devices map. Here rather than in a devices.css,
@@ -10976,6 +11001,7 @@ a.settings-btn { display: inline-block; text-decoration: none; }
    greyscale. One state = one colour = one shape:
      live / running / connected / ok    solid filled circle (pulses where it did)
      paused / warning / stale / partial half-filled circle
+     booting                            an embryo developing in its shell
      done / complete / completed        ring
      error / failed / down / critical   filled diamond
      idle / off / stopped / unknown     hollow dashed circle
@@ -10986,9 +11012,8 @@ a.settings-btn { display: inline-block; text-decoration: none; }
    selectors (campaigns, shell, experiment, agent-chat, operate, rig-menu).
    ======================================== */
 
-/* half-filled: paused / warning / stale / partial / booting / medium */
+/* half-filled: paused / warning / stale / partial / medium */
 .status-dot.partial,
-.status-dot.booting,
 .tab-status-dot.stale,
 .tab-status-dot.paused,
 .header-status .status-indicator.paused,

@@ -32,13 +32,6 @@
     flex: none;
     background: var(--accent);
 }
-.boot-banner.booting .boot-banner-dot {
-    animation: boot-pulse 1.1s ease-in-out infinite;
-}
-@keyframes boot-pulse {
-    0%, 100% { opacity: 0.35; }
-    50% { opacity: 1; }
-}
 .boot-banner.ready {
     border-color: var(--accent-green);
 }
