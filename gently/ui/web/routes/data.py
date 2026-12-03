@@ -283,6 +283,7 @@ def _registry_category_label(category_id: str) -> str:
 # F-drive's floor, so a typed 100 for 1000 would put the objectives on the
 # sample in one move. The page reads this with the F-drive (`goto_min`).
 FDRIVE_GOTO_MIN_UM = 1000.0
+_XY_BOUNDS = ("x_min", "x_max", "y_min", "y_max")
 
 
 def _fdrive_goto_min() -> float:
@@ -2898,7 +2899,7 @@ def create_router(server) -> APIRouter:
                     region_before,
                     vals,
                     reach="rig",
-                    via="Map: edit region",
+                    via=str(payload.get("via") or "Map: edit region"),
                     session_id=_session_id_now(),
                     **_who(request),
                 )
@@ -3157,6 +3158,54 @@ def create_router(server) -> APIRouter:
         got = await asyncio.gather(*(safe(k) for k in keys))
         return {k: v for k, v in got if v is not None}
 
+    async def _xy_region_rows() -> list[dict]:
+        """The XY working region as two more bounds, one an axis: what Gently
+        holds its own moves to. None when the stage cannot be read — there is
+        no region to show without it."""
+        from gently.hardware.dispim.devices.stage import (
+            XY_STAGE_X_MAX_UM,
+            XY_STAGE_X_MIN_UM,
+            XY_STAGE_Y_MAX_UM,
+            XY_STAGE_Y_MIN_UM,
+        )
+
+        client = _resolve_client()
+        if client is None or not getattr(client, "is_connected", True):
+            return []
+        try:
+            env = await asyncio.wait_for(client.get_stage_envelope(), timeout=3.0)
+        except Exception as exc:
+            logger.debug("limits: XY region not read: %s", exc)
+            return []
+        box = (env or {}).get("software") if isinstance(env, dict) else None
+        if not isinstance(box, dict) or any(_num(box.get(k)) is None for k in _XY_BOUNDS):
+            return []
+        pos = env.get("position") or {}
+        note = (
+            "What Gently holds its own moves to, inside the stage's travel. The joystick "
+            "is held to it only while XY limits are on (Map)."
+        )
+        shipped = {
+            "x": (XY_STAGE_X_MIN_UM, XY_STAGE_X_MAX_UM),
+            "y": (XY_STAGE_Y_MIN_UM, XY_STAGE_Y_MAX_UM),
+        }
+        return [
+            {
+                "key": f"xy_{axis}",
+                "label": f"XY stage {axis.upper()}",
+                "unit": "µm",
+                "note": note,
+                "lo": float(box[f"{axis}_min"]),
+                "hi": float(box[f"{axis}_max"]),
+                "shipped_lo": shipped[axis][0],
+                "shipped_hi": shipped[axis][1],
+                "by": None,
+                "set_at": env.get("applied_at"),
+                "now": _num(pos.get(axis)) if isinstance(pos, dict) else None,
+            }
+            for axis in ("x", "y")
+        ]
+
     def _a_run_is_going() -> bool:
         try:
             status = getattr(getattr(_running_orchestrator(), "_status", None), "value", None)
@@ -3175,6 +3224,7 @@ def create_router(server) -> APIRouter:
         now = await _device_limit_readings([r["key"] for r in rows])
         for r in rows:
             r["now"] = now.get(r["key"])
+        rows += await _xy_region_rows()
         hist = device_limits.history()
         return {
             "success": True,
@@ -3193,7 +3243,7 @@ def create_router(server) -> APIRouter:
         """
         from gently.core import device_limits
 
-        rows = {r["key"]: r for r in _device_limit_rows()}
+        rows = {r["key"]: r for r in _device_limit_rows() + await _xy_region_rows()}
         row = rows.get(str(payload.get("key")))
         if row is None:
             raise HTTPException(status_code=400, detail=f"no such bound: {payload.get('key')!r}")
@@ -3204,6 +3254,23 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=409, detail="A run is going: bounds cannot be changed until it ends."
             )
+        if row["key"] in ("xy_x", "xy_y"):
+            # The XY region has its own store, history and refusals (the
+            # stage outside it, a region past the stage's travel): one axis
+            # is set here through the same door the map's editor uses.
+            if lo >= hi:
+                raise HTTPException(
+                    status_code=400, detail="the low bound must be below the high bound"
+                )
+            box = {
+                "x_min": rows["xy_x"]["lo"],
+                "x_max": rows["xy_x"]["hi"],
+                "y_min": rows["xy_y"]["lo"],
+                "y_max": rows["xy_y"]["hi"],
+            }
+            axis = row["key"][-1]
+            box[f"{axis}_min"], box[f"{axis}_max"] = lo, hi
+            return await stage_envelope_set(request, {**box, "via": "Scope: Limits"})
         key, unit = row["key"], row["unit"]
         now = (await _device_limit_readings([key])).get(key)
         if now is not None and not (lo <= now <= hi):
