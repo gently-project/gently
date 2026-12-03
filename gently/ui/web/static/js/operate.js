@@ -987,6 +987,29 @@ const OperateManager = (function () {
     // would report "No object visible" with every instrument check passing.
     let _align = null;   // null until fetched; {dx_um, dy_um, is_measured, ...}
 
+    // The SPIM centre's controls are in Settings (settings-block-spimcentre).
+    // Wired once, from here or from Settings, whichever is opened first.
+    let _alignWired = false;
+    function wireAlignment() {
+        if (_alignWired) return;
+        _alignWired = true;
+        const alignSet = $('op-align-set');
+        if (alignSet) alignSet.addEventListener('click', setSpimCentre);
+        const alignHist = $('op-align-history');
+        if (alignHist) alignHist.addEventListener('click', e => {
+            const b = e.target.closest('.al-restore');
+            if (b) restoreAlignment(b.dataset.at);
+        });
+        const alignMore = $('op-align-more');
+        if (alignMore) alignMore.addEventListener('click', async () => {
+            const host = $('op-align-history');
+            if (host && !host.hidden) { host.hidden = true; return; }
+            try { renderAlignHistory(await getJSON('/api/devices/spim/alignment')); }
+            catch (e) { toastFail(`Could not read the alignment history (${why(e)})`); }
+        });
+        loadAlignment();
+    }
+
     async function loadAlignment() {
         try {
             const d = await getJSON('/api/devices/spim/alignment');
@@ -4900,21 +4923,7 @@ const OperateManager = (function () {
         const clear = $('op-cal-clear');
         if (clear) clear.addEventListener('click', clearFit);
         wireDisclosures();
-        const alignSet = $('op-align-set');
-        if (alignSet) alignSet.addEventListener('click', setSpimCentre);
-        const alignHist = $('op-align-history');
-        if (alignHist) alignHist.addEventListener('click', e => {
-            const b = e.target.closest('.al-restore');
-            if (b) restoreAlignment(b.dataset.at);
-        });
-        const alignMore = $('op-align-more');
-        if (alignMore) alignMore.addEventListener('click', async () => {
-            const host = $('op-align-history');
-            if (host && !host.hidden) { host.hidden = true; return; }
-            try { renderAlignHistory(await getJSON('/api/devices/spim/alignment')); }
-            catch (e) { toastFail(`Could not read the alignment history (${why(e)})`); }
-        });
-        loadAlignment();
+        wireAlignment();
 
         const anyway = $('op-cal-anyway');
         if (anyway) anyway.addEventListener('click', () => calibrateSelected({ anyway: true }));
@@ -5283,7 +5292,7 @@ const OperateManager = (function () {
     // here, with the canvas and the frame geometry it depends on — the panel
     // owns the readout and the verbs, not the marking itself.
     return {
-        activate, deactivate, redraw: drawMarkers,
+        activate, deactivate, redraw: drawMarkers, wireAlignment,
         // panels/roster.js renders SharedState.embryos and calls these. The
         // list, the selection and the endpoints stay here.
         roster: {

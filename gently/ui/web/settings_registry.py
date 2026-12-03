@@ -13,8 +13,8 @@ reaches, when a change takes effect, where it is kept, and who reads it.
 ``tests/test_settings_registry.py`` fails if a declared reader does not read
 it, so a dead setting cannot come back.
 
-Some settings are best edited where they are used — the XY region on the Map,
-the SPIM centre on Bottom cam, the brightfield light in the plan. Those stay there.
+Some settings are best edited where they are used — the controller's XY limits
+on the Map, the brightfield light in the plan. Those stay there.
 They are declared here as links, so Settings says where everything is without
 holding a second copy of anything.
 """
@@ -392,6 +392,15 @@ SETTINGS: list[Setting] = [
         block="settings-block-joystick",
     ),
     Setting(
+        key="microscope.spimCentre",
+        label="SPIM centre offset",
+        category="microscope",
+        group="Stage",
+        type="custom",
+        reach=RIG,
+        block="settings-block-spimcentre",
+    ),
+    Setting(
         key="microscope.deviceLimits",
         label="Device limits",
         category="microscope",
@@ -447,18 +456,7 @@ SETTINGS: list[Setting] = [
         group="Stage",
         type="link",
         reach=RIG,
-        where="Devices › Map",
-        href="devices",
-    ),
-    Setting(
-        key="microscope.spimCentre",
-        label="SPIM centre offset",
-        help="Where the SPIM head looks, relative to the bottom camera's centre.",
-        category="microscope",
-        group="Stage",
-        type="link",
-        reach=RIG,
-        where="Devices › Operate › Bottom cam › Advanced",
+        where="Device limits, on this page, for the region; Devices › Map for the switch",
         href="devices",
     ),
     Setting(

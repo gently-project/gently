@@ -1018,22 +1018,6 @@
                         <!-- The XY stage: panels/stage-pad.js owns the markup;
                              the server keeps the target inside the envelope. -->
                         <div id="op-stage-host"></div>
-
-                        {# The SPIM centre governs what "centre on this embryo"
-                           means. An instrument fact that changes when someone
-                           re-seats the head — rarely, and never by accident —
-                           so it is one quiet line here, and the offset itself,
-                           when set, is always visible under the frame. #}
-                        <div class="op-row op-row-wrap op-centre" id="op-centre"
-                             title="Centring aims at the bottom camera's centre pixel. If the SPIM head looks somewhere else, jog XY until the selected embryo sits where you want it under the head, then record the difference.">
-                          <span class="op-label">Centre</span>
-                          <span class="op-cap">SPIM offset <span class="op-num" id="op-align-value">not measured</span></span>
-                          <span class="op-centre-verbs">
-                            <button class="op-btn op-btn-quiet" id="op-align-set" type="button" title="Record where the stage is now as the SPIM centre for the selected embryo">Set from stage now</button>
-                            <button class="op-btn op-btn-quiet" id="op-align-more" type="button">History</button>
-                          </span>
-                        </div>
-                        <div class="al-history" id="op-align-history" hidden></div>
                       </div>
                       {# The bottom camera's focus: a device with a bound of its own, so a
                          panel of its own. It was a line inside Stage, with no way to its
@@ -1618,6 +1602,27 @@
           <div class="settings-hint">The bounds each device holds its moves and settings to.
             Kept for the rig, with what each replaced. Not changed while a run is going.</div>
           <div id="op-limits-host"></div>
+        </div>
+
+        {# What "centre on this embryo" means: where the SPIM head looks,
+           against the bottom camera's centre pixel. An instrument fact that
+           changes when someone re-seats the head, so it is here and not a
+           row on Scope's Stage panel. The offset in force is still shown
+           under the picture on Scope. operate.js owns it (wireAlignment). #}
+        <div class="settings-block operate" id="settings-block-spimcentre" hidden>
+          <div class="settings-hint">Where the SPIM head looks, against the bottom camera's centre.
+            To measure it: on Scope, select an embryo and jog XY until it sits under the SPIM head,
+            then come back and press Set from stage now.</div>
+                        <div class="op-row op-row-wrap op-centre" id="op-centre"
+                             title="Centring aims at the bottom camera's centre pixel. If the SPIM head looks somewhere else, jog XY until the selected embryo sits where you want it under the head, then record the difference.">
+                          <span class="op-label">Centre</span>
+                          <span class="op-cap">SPIM offset <span class="op-num" id="op-align-value">not measured</span></span>
+                          <span class="op-centre-verbs">
+                            <button class="op-btn op-btn-quiet" id="op-align-set" type="button" title="Record where the stage is now as the SPIM centre for the selected embryo">Set from stage now</button>
+                            <button class="op-btn op-btn-quiet" id="op-align-more" type="button">History</button>
+                          </span>
+                        </div>
+                        <div class="al-history" id="op-align-history" hidden></div>
         </div>
 
         <div class="settings-block" id="settings-block-joystick" hidden>

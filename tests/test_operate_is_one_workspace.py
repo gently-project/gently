@@ -90,10 +90,10 @@ def test_the_instrument_is_four_panels_in_two_columns_whose_order_never_changes(
     assert len(cols) == 2
     assert cols[0].index('id="op-light-host"') < cols[0].index('id="op-sheet"')
     assert cols[1].index('id="op-gauge-fd"') < cols[1].index('id="op-stage-panel"')
-    # The stage's own things are in its panel: the pad, the bottom
-    # objective's focus, and what "centre" means.
+    # The stage's pad is in its panel; the bottom objective's focus has a
+    # panel of its own under it; what "centre" means is in Settings.
     stage = cols[1][cols[1].index('id="op-stage-panel"') :]
-    for part in ('id="op-stage-host"', 'id="op-gauge-bz"', 'id="op-align-set"'):
+    for part in ('id="op-stage-host"', 'id="op-gauge-bz"'):
         assert part in stage, part
     assert "flex: 1 1 300px" in _rule(CSS, ".op-inst-col")
 

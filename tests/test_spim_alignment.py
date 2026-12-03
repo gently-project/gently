@@ -211,22 +211,26 @@ def test_centring_in_the_pane_goes_through_it() -> None:
     )
 
 
-def test_the_control_lives_where_centring_does() -> None:
-    """In the Stage panel, once.
+def test_the_control_is_in_settings_once() -> None:
+    """In Settings, under Microscope, once.
 
-    The offset governs what "centre on this embryo" means, and centring is an
-    XY move, so the control sits with the stage. It was on the bottom camera's
-    pane behind an Advanced disclosure, with a rule that no second copy went
-    on the SPIM head; the two cameras share one workspace now and the Stage
-    panel is beside both. A quiet row, because it is an instrument fact that
-    changes when someone re-seats the head — rarely, and never by accident.
-    """
-    html = (GENTLY / "ui" / "web" / "templates" / "index.html").read_text(encoding="utf-8")
+    The offset is an instrument fact that changes when someone re-seats the
+    head: rarely, and never by accident. It was a row on Scope's Stage panel.
+    The offset in force stays under the picture on Scope (the next test).
+    Its buttons are wired from Settings too, so they work with Scope never
+    opened."""
+    web = GENTLY / "ui" / "web"
+    html = (web / "templates" / "index.html").read_text(encoding="utf-8")
     assert html.count('id="op-align-set"') == 1, "there is more than one SPIM-centre control"
     scope = html[html.index('id="op-pane-scope"') : html.index('id="op-pane-acquire"')]
-    stage = scope[scope.index('id="op-stage-panel"') :]
-    assert 'id="op-align-set"' in stage, "the SPIM-centre control left the Stage panel"
-    assert 'id="op-align-value"' in stage and 'id="op-align-history"' in stage
+    assert 'id="op-align-set"' not in scope
+    block = html[html.index('id="settings-block-spimcentre"') :][:2500]
+    for part in ('id="op-align-set"', 'id="op-align-value"', 'id="op-align-history"'):
+        assert part in block, part
+    settings = (web / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+    assert "OperateManager.wireAlignment()" in settings
+    registry = (web / "settings_registry.py").read_text(encoding="utf-8")
+    assert 'block="settings-block-spimcentre"' in registry
 
 
 def test_the_offset_in_effect_is_never_hidden_behind_the_disclosure() -> None:
