@@ -124,3 +124,24 @@ def test_settings_carries_it_too():
 def test_the_server_hands_both_to_every_template():
     assert 'globals["gently_build_date"]' in SERVER
     assert "gently.build_date()" in SERVER
+
+
+def test_the_build_is_on_the_page_and_on_the_desktop_window():
+    """Read while working, not only on the launch page: beside the name in
+    the header, and in the desktop window's title. The shell asks the repo
+    it started the backend from, so the title follows a pull with no rebuild."""
+    header = (WEB / "templates" / "_header.html").read_text(encoding="utf-8")
+    assert 'class="header-version"' in header and "v{{ gently_version }}" in header
+    shell = (WEB.parents[2] / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "runpy.run_path('gently/_version.py')['build_id']()" in shell
+    assert 'win.set_title(&format!("Gently {v}"))' in shell
+    # What the shell runs is what the page shows.
+    import runpy
+    from pathlib import Path
+
+    import gently
+
+    repo = Path(gently.__file__).resolve().parents[1]
+    assert runpy.run_path(str(repo / "gently" / "_version.py"))["build_id"]() == gently.build_id()

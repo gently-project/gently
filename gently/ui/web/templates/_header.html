@@ -2,6 +2,8 @@
 <div class="header">
     <div class="header-left">
         <a href="/" class="header-logo">Gently Microscopy</a>
+        {# Which build this is, where it can be read while working. #}
+        {% if gently_version %}<span class="header-version" title="This build of Gently. The launch page copies it; Settings, System has the commit.">v{{ gently_version }}</span>{% endif %}
         {% if is_live %}
         <div class="session-id-container">
             <a href="/review" class="session-id-link" id="session-id-link" title="View in Session Review"></a>

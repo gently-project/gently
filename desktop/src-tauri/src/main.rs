@@ -234,6 +234,14 @@ fn boot_backend(app: tauri::AppHandle) {
     }
     *app.state::<Backend>().child.lock().unwrap() = Some(child);
 
+    // The window says which build it is running. Asked of the repo the backend
+    // was started from, so it follows a pull without this shell being rebuilt.
+    if let Some(v) = build_version(&python, &repo) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_title(&format!("Gently {v}"));
+        }
+    }
+
     let port = viz_port();
     set_status(&app, "Waiting for the server…");
     if wait_for_port("127.0.0.1", port, 120) {
@@ -249,6 +257,24 @@ fn boot_backend(app: tauri::AppHandle) {
         set_status(&app, "Backend did not become ready in time. Check the terminal log.");
         eprintln!("[gently-desktop] timed out waiting for 127.0.0.1:{port}");
     }
+}
+
+/// Gently's build id (`1.0.8`), from `gently/_version.py` run on its own: importing
+/// the package would load the whole backend to read one line. None if it cannot be
+/// read; the title then stays "Gently".
+fn build_version(python: &std::path::Path, repo: &std::path::Path) -> Option<String> {
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", "import runpy; print(runpy.run_path('gently/_version.py')['build_id']())"])
+        .current_dir(repo);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !v.is_empty()).then_some(v)
 }
 
 /// Repo root: `GENTLY_HOME` override, else the compile-time project root

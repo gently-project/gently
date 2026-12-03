@@ -175,6 +175,9 @@ body {
     text-decoration: none;
 }
 
+/* Which build, beside the name: small, and close to it, not a third thing in the row. */
+.header-version { margin-left: -1rem; font-size: 0.7rem; color: var(--text-muted); font-variant-numeric: tabular-nums; user-select: all; }
+
 .header-left {
     display: flex;
     align-items: center;
