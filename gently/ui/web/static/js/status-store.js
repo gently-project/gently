@@ -99,6 +99,9 @@ const SharedState = (() => {
         // Read-back light state, owned by panels/light.js. One value, so every
         // mounted Light panel agrees — see docs/architecture/PANELS.md rule 2.
         light: null,
+        // When a device's bound was last set here (panels/limits.js): the
+        // panels that draw a bound read theirs again.
+        deviceLimits: null,
         // Marking progress, owned by operate.js and rendered by
         // panels/marking.js — pending marks and a registered roster are two
         // different counts and were being shown as one.

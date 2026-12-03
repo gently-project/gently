@@ -4427,13 +4427,6 @@ const OperateManager = (function () {
         if (!$('op-bfref-host')) return;
         _bfRefsMounted = true;
         BrightfieldRefs.mount('op-bfref-host', { onChange: () => renderPlan() });
-        // The devices' bounds, in the same rail (panels/limits.js). Read again
-        // whenever its card is opened: where each device is has moved since.
-        if (typeof LimitsPanel !== 'undefined' && $('op-limits-host')) {
-            LimitsPanel.mount('op-limits-host', { summary: 'op-limits-summary' });
-            const t = document.querySelector('#op-limits-card [data-disclose-toggle]');
-            if (t) t.addEventListener('click', () => LimitsPanel.refresh());
-        }
     }
 
     // The fields list, in the rail beside every instrument surface and in
@@ -5106,6 +5099,8 @@ const OperateManager = (function () {
         SharedState.on('light', () => { if (_pane === 'acquire') renderPreflight(); });
         SharedState.on('light', () => followLed());
         SharedState.on('light', () => followLasers());
+        // A bound was set (panels/limits.js): the gauges draw theirs again.
+        SharedState.on('deviceLimits', at => { if (at) { fd.refresh(); bz.refresh(); } });
         const pause = $('op-run-pause'); if (pause) pause.addEventListener('click', pauseRun);
         const stopb = $('op-run-stop'); if (stopb) stopb.addEventListener('click', stopRun);
         const saveBtn = $('op-plan-save');

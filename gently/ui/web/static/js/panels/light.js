@@ -429,6 +429,7 @@ const LightPanel = (() => {
           <div class="lp lp-light">
             <div class="lp-head">
               <span class="lp-title">Light</span>
+              <button class="lim-open" type="button" data-limits-open="led,laser_405,laser_488,laser_561,laser_637" title="Edit the bounds the LED and the laser lines are held to">limits</button>
               <span class="lp-age" title="Values are read from the hardware, not remembered">read ${ageOf(s.readAt)}</span>
             </div>
             ${ledRow(s)}
@@ -632,6 +633,9 @@ const LightPanel = (() => {
         render();
         await readAll();
     }
+
+    // A line's bound was set (panels/limits.js): the ranges here are read again.
+    if (typeof SharedState !== 'undefined') SharedState.on('deviceLimits', at => { if (at) { limits = null; refresh().catch(() => {}); } });
 
     /** Re-read everything; the presets and limits too, if they never arrived. */
     async function refresh() {

@@ -193,21 +193,42 @@ def test_what_is_not_a_bound_is_400(payload):
     assert _app(None).post("/api/devices/limits", json=payload).status_code == 400
 
 
-def test_the_card_is_in_scopes_rail_and_keeps_no_number_of_its_own():
+def test_the_list_is_in_settings_and_each_panel_opens_its_own_bounds():
+    """Every bound is listed in Settings. On Scope the bounds are edited from
+    the panel they belong to, not from a card of their own in the rail."""
     from pathlib import Path
+
+    from gently.ui.web.settings_registry import SETTINGS
 
     web = Path(__file__).resolve().parents[1] / "gently" / "ui" / "web"
     html = (web / "templates" / "index.html").read_text(encoding="utf-8")
-    panel = (web / "static" / "js" / "panels" / "limits.js").read_text(encoding="utf-8")
-    rail = html[html.index('id="op-erail"') : html.index('class="op-panearea"')]
-    assert 'data-disclose="limits"' in rail and 'id="op-limits-host"' in rail
-    assert "panels/limits.js" in html
-    assert "/api/devices/limits" in panel
+    js = web / "static" / "js"
+    panel = (js / "panels" / "limits.js").read_text(encoding="utf-8")
+    light = (js / "panels" / "light.js").read_text(encoding="utf-8")
+
+    block = html[html.index('id="settings-block-limits"') :][:600]
+    assert 'id="op-limits-host"' in block
+    assert any(s.block == "settings-block-limits" for s in SETTINGS)
+    scope = html[html.index('id="op-erail"') : html.index('id="op-pane-acquire"')]
+    assert "op-limits-card" not in html
+    for keys in ("spim_head,spim_head_typed", "xy_x,xy_y,focus", "galvo,piezo"):
+        assert f'data-limits-open="{keys}"' in scope
+    assert 'data-limits-open="led,laser_405,laser_488,laser_561,laser_637"' in light
+    # Every key a panel opens is a bound the server lists.
+    client = _xy_rig()
+    listed = {r["key"] for r in _app(client).get("/api/devices/limits").json()["limits"]}
+    import re
+
+    for keys in re.findall(r'data-limits-open="([^"]+)"', html + light):
+        assert set(keys.split(",")) <= listed, keys
+
+    assert "panels/limits.js" in html and "/api/devices/limits" in panel
+    assert "showModal()" in panel
     for shipped in ("25000", "2.0", "250"):
         assert shipped not in panel
 
 
-# ── the XY region, in the same card ──────────────────────────────────────
+# ── the XY region, among the bounds ──────────────────────────────────────
 
 
 def _xy_rig():

@@ -392,6 +392,15 @@ SETTINGS: list[Setting] = [
         block="settings-block-joystick",
     ),
     Setting(
+        key="microscope.deviceLimits",
+        label="Device limits",
+        category="microscope",
+        group="Limits",
+        type="custom",
+        reach=RIG,
+        block="settings-block-limits",
+    ),
+    Setting(
         key="microscope.projectionView",
         label="What a projection shows",
         help="The SPIM camera's chip carries two channels side by side. A projection "
