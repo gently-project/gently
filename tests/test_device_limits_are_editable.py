@@ -268,3 +268,19 @@ def test_the_stages_refusal_is_the_cards_and_a_run_still_holds_the_region():
         .status_code
         == 400
     )
+
+
+def test_acquisition_says_what_a_blank_laser_power_is_and_never_fills_it_in():
+    """A power left blank is the line as it is, and the field says what that
+    is. As a placeholder: a value would be sent with the plan, and the run
+    would put the line back to it after the Light panel had moved it."""
+    from pathlib import Path
+
+    js = Path(__file__).resolve().parents[1] / "gently" / "ui" / "web" / "static" / "js"
+    operate = (js / "operate.js").read_text(encoding="utf-8")
+    fn = operate[operate.index("    function followLasers() {") :][:500]
+    assert "inp.placeholder =" in fn and "inp.value" not in fn
+    assert "SharedState.on('light', () => followLasers());" in operate
+    # The preset in force is read again each time Acquisition opens, by name.
+    assert "LightPanel.refresh().catch(() => {}); loadLaserPresets(); }," in operate
+    assert "if (_laserPresetsLoaded) { if (sel.options[0])" in operate
