@@ -16,11 +16,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from test_dispim_device_safety import make_core, make_fdrive  # tests/ is on the path, not a package
 
 import gently.ui.web.auth as auth
 from gently.core import device_limits
 from gently.ui.web.routes.data import create_router
-from tests.test_dispim_device_safety import make_core, make_fdrive
 
 # ── the store ────────────────────────────────────────────────────────────
 
