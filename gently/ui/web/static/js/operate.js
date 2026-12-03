@@ -4325,12 +4325,9 @@ const OperateManager = (function () {
             // The run is watched while this pane is open: a poll for the
             // clocks, and the events for the moments. Nothing polls when it
             // is not.
-            onEnter() {
-                restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000);
-                // The Light panel reads only while it is on screen: what the
-                // lines say of the LED and lasers is read again on the way in.
-                if (typeof LightPanel !== 'undefined') LightPanel.refresh().catch(() => {});
-            },
+            // The Light panel reads only while it is on screen: what the
+            // lines say of the LED and lasers is read again on the way in.
+            onEnter() { restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000); if (typeof LightPanel !== 'undefined') LightPanel.refresh().catch(() => {}); },
             onLeave() { clearInterval(_runPoll); _runPoll = null; },
             render() { publishRoster(); renderSingle(); renderTargetScope(); renderPlan(); },
         },
@@ -5016,10 +5013,9 @@ const OperateManager = (function () {
         // live view; a change there re-says the plan like one on Acquisition.
         const ov = $('op-overview-host');
         if (ov) {
-            ov.addEventListener('input', e => {
-                if (e.target.id === 'op-plan-bf-led') _ledFollows = false;
-                _planDirty = true; renderPlan();
-            });
+            ov.addEventListener('input', () => { _planDirty = true; renderPlan(); });
+            // A brightness typed is a brightness stated: it stops following the Light panel.
+            ov.addEventListener('input', e => { if (e.target.id === 'op-plan-bf-led') _ledFollows = false; });
             ov.addEventListener('change', () => { _planDirty = true; renderPlan(); });
         }
         // Acquisition's LED field writes the one on Scope, whose change
@@ -5047,7 +5043,8 @@ const OperateManager = (function () {
             if (b) preflightFix(b.dataset.preflightFix);
         });
         // The light is one of the lines: what it is read as changes them.
-        SharedState.on('light', () => { followLed(); if (_pane === 'acquire') renderPreflight(); });
+        SharedState.on('light', () => { if (_pane === 'acquire') renderPreflight(); });
+        SharedState.on('light', followLed);
         const pause = $('op-run-pause'); if (pause) pause.addEventListener('click', pauseRun);
         const stopb = $('op-run-stop'); if (stopb) stopb.addEventListener('click', stopRun);
         const saveBtn = $('op-plan-save');
