@@ -1222,6 +1222,15 @@
                                 <option value="here">the fields in the list</option>
                               </select></div>
                             <div class="op-cap" id="op-plan-bf-pin" hidden></div>
+                            {# The plan's LED brightness, here as well as in
+                               Scope's Overview frames box: one value, two
+                               fields (operate.js keeps them the same). It is
+                               not the Light panel's number — the run sets
+                               this one before every frame. #}
+                            <div class="op-row" id="op-plan-bf-led-row" hidden><label class="op-label" for="op-plan-bf-led-acq">LED</label>
+                              <input class="op-numbox" id="op-plan-bf-led-acq" type="number" min="1" max="100" step="1" placeholder="as it is"
+                                     title="The brightness the run sets the LED to before every frame. Empty leaves the LED as it is.">
+                              <span class="op-unit">% · set before every frame</span></div>
                             {# How the frame is lit and exposed, and its dark and
                                flat, are set on Scope beside the live view they are
                                judged on (the rail's Overview frames box).

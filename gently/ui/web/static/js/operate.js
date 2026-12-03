@@ -2994,7 +2994,7 @@ const OperateManager = (function () {
             const sel = $('op-plan-bf-light');
             if (sel) sel.value = ledOpen ? 'led' : 'room';
             const led = $('op-plan-bf-led');
-            if (led && pct != null) led.value = pct;
+            if (led && pct != null) { led.value = pct; _ledFollows = false; }
             const exp = $('op-plan-bf-exposure');
             if (exp && Number.isFinite(ms) && ms > 0) exp.value = ms;
             _planDirty = true;
@@ -3005,6 +3005,31 @@ const OperateManager = (function () {
         } finally {
             if (b) b.disabled = false;
         }
+    }
+
+    // The plan's LED brightness is the Light panel's until it is stated:
+    // typed in either of its fields, or filled from a plan. The LED set to
+    // 5 % on Scope and a run started is a run at 5 %, not at the form's 1.
+    let _ledFollows = true;
+    function followLed() {
+        const pct = Number((SharedState.get('light') || {}).ledPct);
+        const led = $('op-plan-bf-led');
+        if (!_ledFollows || !led || !Number.isFinite(pct) || pct <= 0) return;
+        const v = String(Math.max(1, Math.min(100, Math.round(pct))));
+        if (led.value === v) return;
+        led.value = v;
+        // Not _planDirty: nobody typed. The dark and flat are per brightness.
+        renderPlan();
+        if (typeof BrightfieldRefs !== 'undefined') BrightfieldRefs.refresh();
+    }
+
+    /** The plan's LED brightness, set from outside its own field on Scope. */
+    function setPlanLed(pct) {
+        const led = $('op-plan-bf-led');
+        if (!led) return;
+        _ledFollows = false;
+        led.value = pct;
+        led.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     /** The embryos this run will image, with the labels the sentence uses. */
@@ -3174,7 +3199,7 @@ const OperateManager = (function () {
         // Not through set(): an absent brightness has to CLEAR the field, or
         // the last plan's 40 % is sent with this one.
         const led = $('op-plan-bf-led');
-        if (led) led.value = plan.bf.ledPct != null ? plan.bf.ledPct : '';
+        if (led) { led.value = plan.bf.ledPct != null ? plan.bf.ledPct : ''; _ledFollows = false; }
         set('op-tl-stop', plan.stop.kind);
         set('op-tl-condval', plan.stop.value);
         set('op-tl-monitor', plan.monitoringMode || 'idle');
@@ -3387,6 +3412,11 @@ const OperateManager = (function () {
         if (bfBody) bfBody.hidden = !plan.bf.enabled;
         const ledField = $('op-plan-bf-led-field');
         if (ledField) ledField.hidden = plan.bf.light !== 'led';
+        // Acquisition's copy of the same field. Not under the cursor: a
+        // value written back while it is typed drops the keystroke.
+        const ledRow = $('op-plan-bf-led-row'), ledAcq = $('op-plan-bf-led-acq');
+        if (ledRow) ledRow.hidden = plan.bf.light !== 'led';
+        if (ledAcq && document.activeElement !== ledAcq) ledAcq.value = ($('op-plan-bf-led') || {}).value || '';
         // The "here" option carries the list's size, so the select reads as
         // a fact: "the 2 fields in the list", not a promise.
         const posSel = $('op-plan-bf-pos');
@@ -3508,6 +3538,7 @@ const OperateManager = (function () {
             notSelected: _targetScope === 'selected' ? Math.max(0, allSubjectIds().length - ids.size) : 0,
             problems,
             routed, powers, limits: _laserLimits,
+            ledNow: light.ledPct != null && Number.isFinite(Number(light.ledPct)) ? Math.round(Number(light.ledPct)) : null,
             head: fd.pos() != null ? { um: fd.pos(), gotoMin: gotoLimits().lo } : null,
             freeBytes: _room && _room.free_bytes != null ? Number(_room.free_bytes) : null,
             refs,
@@ -3626,6 +3657,11 @@ const OperateManager = (function () {
         } else if (action === 'head') {
             const lo = gotoLimits().lo;
             if (lo != null) headTo(lo);
+        } else if (action === 'led-now') {
+            const now = preflightContext(readPlan()).ledNow;
+            if (now == null) return;
+            setPlanLed(now);
+            toast(`The run will light its frames at ${now} %`);
         } else if (action === 'overview') {
             showPane('bottom');
         }
@@ -4289,7 +4325,12 @@ const OperateManager = (function () {
             // The run is watched while this pane is open: a poll for the
             // clocks, and the events for the moments. Nothing polls when it
             // is not.
-            onEnter() { restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000); },
+            onEnter() {
+                restorePlan(); readRoom(); renderRun(); clearInterval(_runPoll); _runPoll = setInterval(renderRun, 5000);
+                // The Light panel reads only while it is on screen: what the
+                // lines say of the LED and lasers is read again on the way in.
+                if (typeof LightPanel !== 'undefined') LightPanel.refresh().catch(() => {});
+            },
             onLeave() { clearInterval(_runPoll); _runPoll = null; },
             render() { publishRoster(); renderSingle(); renderTargetScope(); renderPlan(); },
         },
@@ -4975,9 +5016,16 @@ const OperateManager = (function () {
         // live view; a change there re-says the plan like one on Acquisition.
         const ov = $('op-overview-host');
         if (ov) {
-            ov.addEventListener('input', () => { _planDirty = true; renderPlan(); });
+            ov.addEventListener('input', e => {
+                if (e.target.id === 'op-plan-bf-led') _ledFollows = false;
+                _planDirty = true; renderPlan();
+            });
             ov.addEventListener('change', () => { _planDirty = true; renderPlan(); });
         }
+        // Acquisition's LED field writes the one on Scope, whose change
+        // re-says the plan and re-reads the dark and flat for that brightness.
+        const ledAcq = $('op-plan-bf-led-acq');
+        if (ledAcq) ledAcq.addEventListener('input', () => setPlanLed(ledAcq.value));
         const match = $('op-ov-match');
         if (match) match.addEventListener('click', useLiveSettings);
         const lib = $('op-lib-list');
@@ -4999,7 +5047,7 @@ const OperateManager = (function () {
             if (b) preflightFix(b.dataset.preflightFix);
         });
         // The light is one of the lines: what it is read as changes them.
-        SharedState.on('light', () => { if (_pane === 'acquire') renderPreflight(); });
+        SharedState.on('light', () => { followLed(); if (_pane === 'acquire') renderPreflight(); });
         const pause = $('op-run-pause'); if (pause) pause.addEventListener('click', pauseRun);
         const stopb = $('op-run-stop'); if (stopb) stopb.addEventListener('click', stopRun);
         const saveBtn = $('op-plan-save');

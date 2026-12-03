@@ -223,6 +223,15 @@ const RunPreflight = (() => {
             }
         }
 
+        // ── the LED: the plan's brightness against the Light panel's ──
+        // The run sets its own before every frame, so a panel left at
+        // another number is not what the frames are lit at.
+        if (plan.bf.enabled && plan.bf.light === 'led' && plan.bf.ledPct != null
+            && ctx.ledNow != null && ctx.ledNow !== plan.bf.ledPct) {
+            add('warn', `The LED is at ${ctx.ledNow} % on Scope, but this run will set it to ${plan.bf.ledPct} %.`,
+                [{ action: 'led-now', label: `Use ${ctx.ledNow} %` }]);
+        }
+
         // ── the overview's dark and flat ──
         if (plan.bf.enabled && ctx.refs && ctx.refs.have === false) {
             add('warn', `${volumes ? 'Overview' : 'Brightfield'}: no dark and flat yet, so the frames cannot be corrected.`,
