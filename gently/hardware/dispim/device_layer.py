@@ -380,7 +380,7 @@ class DeviceLayerServer(Service):
                 XY_STAGE_Y_MIN_UM,
             )
 
-            # The operator-set region (Map → Edit region, #107) wins over the
+            # The operator-set region (Limits, on Scope; #107) wins over the
             # code defaults when one has been saved.
             env = (self.config or {}).get("xy_envelope") or {}
             # The operator's working region. Everything Gently commands stays
@@ -3428,7 +3428,7 @@ class DeviceLayerServer(Service):
             return web.json_response(
                 {
                     "success": False,
-                    "error": "No saved region to enforce — set one with Edit region first",
+                    "error": "No saved region to enforce — set one in Limits, on Scope, first",
                 },
                 status=409,
             )

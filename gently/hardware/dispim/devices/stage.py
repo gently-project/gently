@@ -26,10 +26,10 @@ logger = logging.getLogger(__name__)
 # so the joystick is bounded too.
 #
 # The four constants below are the DEFAULT envelope. The live one is set by
-# the operator from the Map view's "Edit region" wizard (#107): drive the
+# the operator in Limits, on Scope (#107): drive the
 # stage to each corner of the region you have verified is clear of the SPIM
-# head, optics and holder, capture it, apply. That is the same procedure
-# the constants were measured with; the wizard just does not require a
+# head, optics and holder, read it off, type it. That is the same procedure
+# the constants were measured with; the card just does not require a
 # code edit and a restart. The result persists in config/config.local.yml
 # and is re-applied at boot.
 # =========================================================================

@@ -259,7 +259,7 @@ const DevicesManager = (function () {
                         SharedState.set('stageXY', { x: entry.X, y: entry.Y });
                     }
                     if (computeViewBox()) renderMap();
-                    else { updateMapMarker(); feedRegionEditor(); }
+                    else updateMapMarker();
                     if (_mapReadoutX) _mapReadoutX.textContent = fmtNumber(entry.X, 1);
                     if (_mapReadoutY) _mapReadoutY.textContent = fmtNumber(entry.Y, 1);
                     break;
@@ -445,18 +445,6 @@ const DevicesManager = (function () {
                 yMin = Math.min(yMin, xy.y); yMax = Math.max(yMax, xy.y);
             });
         }
-        // While a region is being walked, frame the box taking shape. Not
-        // the controller's travel: with limits off that is its factory
-        // default, ±110 mm on a stock Tiger, and a 3 mm region framed inside
-        // it is a dot. The stage position is already in the union above, so
-        // the box follows the joystick onto the sheet on its own.
-        if (typeof RegionEditor !== 'undefined' && RegionEditor.isOpen()) {
-            const b = RegionEditor.box();
-            if (b) {
-                xMin = Math.min(xMin, b.x_min); xMax = Math.max(xMax, b.x_max);
-                yMin = Math.min(yMin, b.y_min); yMax = Math.max(yMax, b.y_max);
-            }
-        }
         if (!isFinite(xMin) || !isFinite(yMin)) {
             xMin = -100; xMax = 100; yMin = -100; yMax = 100;
         }
@@ -480,17 +468,7 @@ const DevicesManager = (function () {
     // Stage Y is positive-up; SVG Y is positive-down. Convert by negation.
     function svgY(stageY) { return -stageY; }
 
-    function feedRegionEditor() {
-        // The editor stamps the LIVE position, so it takes the same telemetry
-        // the map draws from rather than reading the stage itself.
-        if (typeof RegionEditor === 'undefined' || !_lastXY) return;
-        // setPosition fires onChange when it moves, which redraws the strip
-        // and the box — so there is nothing to do here but hand it over.
-        RegionEditor.setPosition(_lastXY.X, _lastXY.Y);
-    }
-
     function renderMap() {
-        feedRegionEditor();
         if (!_mapSvg || !_viewBox) return;
         const { xMin, xMax, yMin, yMax } = _viewBox;
         const w = xMax - xMin, h = yMax - yMin;
@@ -1707,254 +1685,6 @@ const DevicesManager = (function () {
         XYLimitsState.read();
     }
 
-    // =====================================================================
-    // Region editor — the map is the form
-    // =====================================================================
-    // The old wizard walked two corners in a 300px column floating over the
-    // map, and opened taller than the card it lived in, so its own Start
-    // button sat off the bottom of the window. RegionEditor owns the state;
-    // this owns the drawing and the clicks.
-    const EDGE_HIT = 14;   // px of slop around a line, at map scale
-
-    function setupRegionEditor() {
-        const btn = document.getElementById('devices-region-edit');
-        const strip = document.getElementById('region-strip');
-        if (!btn || !strip || typeof RegionEditor === 'undefined') return;
-
-        const el = id => document.getElementById(id);
-        const wrap = document.getElementById('devices-map-wrap');
-
-        // One place decides what "editing" looks like, so the strip, the
-        // button and the overlays it displaces can never disagree.
-        const showEditing = on => {
-            strip.hidden = !on;
-            btn.hidden = on;
-            if (wrap) wrap.classList.toggle('is-editing', on);
-            // Opening took the fence down and closing put it back or wrote a new
-            // region; the limits card and the OPTIMAL box read the same state.
-            if (typeof XYLimitsState !== 'undefined') XYLimitsState.read();
-            // Opening and closing both change what the sheet has to frame, and
-            // the next telemetry tick may be a second away. renderMap() draws
-            // from _viewBox rather than recomputing it, so refresh that first.
-            computeViewBox();
-            renderMap();
-            renderEditLayer();
-        };
-
-        RegionEditor.onChange(() => { renderStrip(); renderEditLayer(); });
-
-        btn.addEventListener('click', async () => {
-            // It says why it refused; the map stays as it was.
-            if (!await RegionEditor.open({ startCamera: startRegionCam })) return;
-            showEditing(true);
-            renderStrip();
-        });
-
-        el('region-capture').addEventListener('click', async () => {
-            // One button, whose job changes with the step — so there is never
-            // a choice to make about which control the walk wants next.
-            if (RegionEditor.step() === 'review') {
-                if (await RegionEditor.apply({ stopCamera: stopRegionCam })) showEditing(false);
-                return;
-            }
-            RegionEditor.capture();
-        });
-
-        el('region-back').addEventListener('click', () => RegionEditor.back());
-
-        el('region-cancel').addEventListener('click', async () => {
-            await RegionEditor.cancel({ stopCamera: stopRegionCam });
-            showEditing(false);
-        });
-
-        el('region-history-btn').addEventListener('click', () => {
-            const host = el('region-history');
-            host.hidden = !host.hidden;
-            if (!host.hidden) renderHistory();
-        });
-
-        el('region-history').addEventListener('click', async e => {
-            const row = e.target.closest('[data-at]');
-            if (row) await RegionEditor.restore(row.dataset.at);
-        });
-
-        // Typing a bound, and snapping one to the stage, are the same edit.
-        el('region-bounds').addEventListener('change', e => {
-            const inp = e.target.closest('input[data-bound]');
-            if (inp) RegionEditor.setBound(inp.dataset.bound, parseFloat(inp.value));
-        });
-        el('region-bounds').addEventListener('click', e => {
-            const snap = e.target.closest('button[data-bound]');
-            if (snap) RegionEditor.useStage(snap.dataset.bound);
-        });
-
-        if (typeof ClientEventBus !== 'undefined') {
-            ClientEventBus.on('BOTTOM_CAMERA_FRAME', p => {
-                if (!RegionEditor.isOpen() || !p || !p.jpeg_b64) return;
-                const img = el('region-cam-img');
-                const ph = el('region-cam-ph');
-                img.src = `data:image/jpeg;base64,${p.jpeg_b64}`;
-                img.style.display = 'block';
-                if (ph) ph.hidden = true;
-            });
-        }
-    }
-
-    async function startRegionCam() {
-        await fetch('/api/devices/bottom_camera/stream/start', { method: 'POST' });
-    }
-    async function stopRegionCam() {
-        await fetch('/api/devices/bottom_camera/stream/stop', { method: 'POST' });
-        const img = document.getElementById('region-cam-img');
-        const ph = document.getElementById('region-cam-ph');
-        if (img) { img.removeAttribute('src'); img.style.display = 'none'; }
-        if (ph) ph.hidden = false;
-    }
-
-    const BOUND_LABEL = { x_min: '−X', x_max: '+X', y_min: '−Y', y_max: '+Y' };
-    const STEP_TITLE = { a: 'Step 1 of 2', b: 'Step 2 of 2', review: 'Your region' };
-
-    function renderStrip() {
-        if (!RegionEditor.isOpen()) return;
-        const step = RegionEditor.step();
-        const review = step === 'review';
-        const box = RegionEditor.box();
-        const p = RegionEditor.position();
-
-        const title = document.getElementById('region-step');
-        if (title) title.textContent = STEP_TITLE[step];
-
-        const say = document.getElementById('region-say');
-        if (say) {
-            say.textContent = RegionEditor.prompt();
-            say.dataset.bad = RegionEditor.isBad() ? '1' : '0';
-        }
-        const note = document.getElementById('region-note');
-        if (note) {
-            note.textContent = RegionEditor.note();
-            note.hidden = !note.textContent;
-        }
-
-        // The live position is the number about to be captured, so it reads as
-        // an instrument value rather than as prose. In review it gives way to
-        // the size, which is what you check a region by.
-        const live = document.getElementById('region-live');
-        if (live) {
-            if (review && box) {
-                live.textContent = `${Math.round(box.x_max - box.x_min)} × `
-                    + `${Math.round(box.y_max - box.y_min)} µm`;
-            } else {
-                live.textContent = p
-                    ? `stage ${p.x.toFixed(1)}, ${p.y.toFixed(1)} µm`
-                    : 'stage — (no position yet)';
-            }
-        }
-
-        const go = document.getElementById('region-capture');
-        if (go) {
-            go.textContent = review ? 'Apply' : 'Capture';
-            go.disabled = !p && !review;
-        }
-        const back = document.getElementById('region-back');
-        if (back) back.hidden = step === 'a';
-
-        renderSchematic(step);
-
-        // The four numbers only exist once there is a box to correct.
-        const host = document.getElementById('region-bounds');
-        if (!host) return;
-        if (!review || !box) { host.innerHTML = ''; return; }
-        const applied = RegionEditor.applied() || {};
-        host.innerHTML = ['x_min', 'x_max', 'y_min', 'y_max'].map(b => {
-            const changed = Math.abs((box[b] ?? 0) - (applied[b] ?? 0)) > 0.05;
-            return `<label class="region-bound${changed ? ' is-changed' : ''}">
-                <span>${BOUND_LABEL[b]}</span>
-                <input type="number" step="1" data-bound="${b}" value="${box[b].toFixed(1)}">
-                <button type="button" class="region-snap" data-bound="${b}"
-                        title="Move this edge to where the stage is now">⌖</button>
-            </label>`;
-        }).join('');
-    }
-
-    /**
-     * The corner being asked for, drawn and pulsing.
-     *
-     * The sentence says what to do; this shows where, which is the part that
-     * reads from across the bench with a joystick in hand. In review it stops
-     * asking for anything and is just the box.
-     */
-    function renderSchematic(step) {
-        const svg = document.getElementById('region-schem');
-        if (!svg) return;
-        const corner = step === 'a' ? [12, 52] : step === 'b' ? [72, 12] : null;
-        const rect = '<rect x="12" y="12" width="60" height="40" class="rs-box"/>';
-        if (!corner) {
-            svg.innerHTML = rect + '<path class="rs-tick" d="M32 32 l7 8 l14 -17"/>';
-            return;
-        }
-        svg.innerHTML = rect
-            + `<circle cx="${corner[0]}" cy="${corner[1]}" r="6" class="rs-target"/>`
-            + `<circle cx="${corner[0]}" cy="${corner[1]}" r="2.6" class="rs-dot"/>`;
-    }
-
-    function renderHistory() {
-        const host = document.getElementById('region-history');
-        if (!host) return;
-        const rows = RegionEditor.history();
-        if (!rows.length) {
-            host.innerHTML = '<p class="region-empty">No earlier regions yet. The first Apply starts the list.</p>';
-            return;
-        }
-        host.innerHTML = rows.map(h => {
-            const when = (h.applied_at || '').replace('T', ' ').slice(0, 16);
-            const size = `${Math.round(h.x_max - h.x_min)} × ${Math.round(h.y_max - h.y_min)} µm`;
-            return `<button type="button" class="region-hrow" data-at="${h.applied_at}">
-                <span class="region-hwhen">${when}</span>
-                <span class="region-hsize">${size}</span>
-                <span class="region-hgo">Restore</span></button>`;
-        }).join('');
-    }
-
-    /**
-     * The region taking shape on the sheet.
-     *
-     * The first corner is a mark; the second is wherever the stage is, so the
-     * box follows the joystick until it is captured. Watching it grow is what
-     * makes "bottom-left, then top-right" mean something.
-     */
-    function renderEditLayer() {
-        const layer = document.getElementById('devices-map-edit');
-        if (!layer) return;
-        layer.innerHTML = '';
-        if (!RegionEditor.isOpen() || !_viewBox) return;
-
-        const span = Math.max(_viewBox.xMax - _viewBox.xMin, 1);
-        const r = span * 0.012;
-        const { a, b } = RegionEditor.corners();
-        const box = RegionEditor.box();
-
-        if (box) {
-            const face = document.createElementNS(SVG_NS, 'rect');
-            face.setAttribute('x', box.x_min);
-            face.setAttribute('y', svgY(box.y_max));
-            face.setAttribute('width', Math.max(box.x_max - box.x_min, 0));
-            face.setAttribute('height', Math.max(box.y_max - box.y_min, 0));
-            face.setAttribute('class', 'region-face'
-                + (RegionEditor.step() === 'b' ? ' is-live' : ''));
-            layer.appendChild(face);
-        }
-
-        [a, b].forEach(c => {
-            if (!c) return;
-            const dot = document.createElementNS(SVG_NS, 'circle');
-            dot.setAttribute('cx', c.x);
-            dot.setAttribute('cy', svgY(c.y));
-            dot.setAttribute('r', r);
-            dot.setAttribute('class', 'region-corner-dot');
-            layer.appendChild(dot);
-        });
-    }
-
     // Leaving Devices for another tab is leaving every surface in it. The
     // rail switched tabs without telling Operate, so a camera started here
     // kept streaming behind Embryos or Home. Coming back re-enters the
@@ -1968,7 +1698,6 @@ const DevicesManager = (function () {
     function init() {
         cacheDom();
         setupViewSwitcher();
-        setupRegionEditor();
         setupLimitsSwitch();
         setupCameraWiring();
         setupRoomLight();

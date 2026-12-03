@@ -13,10 +13,9 @@
  * it is told and keeps no number of its own. A change is two presses: the
  * numbers, then a line saying what was and what will be.
  *
- * The XY region is in the list as two bounds, one an axis, and is set
- * through the same door as the map's editor (its store, its history, its
- * refusals): typed here, walked there, one region. With the stage not read
- * there is no region to show, and the card says so.
+ * The XY region is in the list as two bounds, one an axis. This card is the
+ * one place it is set; the map draws it. With the stage not read there is
+ * no region to show, and the card says so.
  */
 const LimitsPanel = (() => {
     'use strict';
@@ -137,6 +136,8 @@ const LimitsPanel = (() => {
             const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.detail || `refused (${r.status})`);
             failed = ''; editing = null; confirming = null;
+            // The map draws the XY region from this store: have it read the new one.
+            if (typeof XYLimitsState !== 'undefined') XYLimitsState.read();
             if (typeof showGentlyToast === 'function') showGentlyToast('Bound set: every move after this is held to it');
         } catch (e) {
             failed = e.message || String(e); confirming = null;

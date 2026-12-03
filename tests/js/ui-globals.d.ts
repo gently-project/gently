@@ -21,7 +21,6 @@ declare const NumRow: any;
 declare const openCampaign: any;
 declare const OperateMath: any;
 declare const OverviewStage: any;
-declare const RegionEditor: any;
 declare const RosterPanel: any;
 declare const RunPreflight: any;
 declare const RunView: any;
