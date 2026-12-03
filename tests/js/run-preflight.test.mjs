@@ -202,16 +202,18 @@ test('lines: a poor fit is a warning, not a refusal', () => {
     assert.equal(l.text, 'A poor fit: 2 (R² 0.41).');
 });
 
-test('lines: an LED the Light panel holds at another brightness than the plan is said, with the way to take it', () => {
-    const p = plan({ volumes: false, bfLight: 'led', bfLedPct: 1 });
-    const l = find(P.lines(ctx(p, embryos(0), { ledNow: 5 })), /^The LED is at 5 % on Scope, but this run will set it to 1 %/);
+test('lines: a loaded plan saved with another LED brightness than the LED has is said, with the press that sets it', () => {
+    // The form's brightness is the LED's: 5. The plan it was loaded from said 40.
+    const p = plan({ volumes: false, bfLight: 'led', bfLedPct: 5 });
+    const l = find(P.lines(ctx(p, embryos(0), { ledNow: 5, ledAsked: 40 })), /^The loaded plan was saved with the LED at 40 %; the LED is at 5 %/);
     assert.equal(l.kind, 'warn');
-    assert.deepEqual(l.fix, [{ action: 'led-now', label: 'Use 5 %' }]);
-    // Agreeing, unread, a plan that leaves the LED as it is, or another light: nothing to say.
-    assert.equal(find(P.lines(ctx(p, embryos(0), { ledNow: 1 })), /The LED is at/), undefined);
-    assert.equal(find(P.lines(ctx(p, embryos(0), { ledNow: null })), /The LED is at/), undefined);
-    assert.equal(find(P.lines(ctx(plan({ volumes: false, bfLight: 'led' }), embryos(0), { ledNow: 5 })), /The LED is at/), undefined);
-    assert.equal(find(P.lines(ctx(plan({ volumes: false, bfLight: 'room', bfLedPct: 1 }), embryos(0), { ledNow: 5 })), /The LED is at/), undefined);
+    assert.deepEqual(l.fix, [{ action: 'led-asked', label: 'Set the LED to 40 %' }]);
+    // No plan loaded, the two agreeing, the LED unread, or another light: nothing to say.
+    const said = over => find(P.lines(ctx(p, embryos(0), over)), /loaded plan/);
+    assert.equal(said({ ledNow: 5 }), undefined);
+    assert.equal(said({ ledNow: 40, ledAsked: 40 }), undefined);
+    assert.equal(said({ ledNow: null, ledAsked: 40 }), undefined);
+    assert.equal(find(P.lines(ctx(plan({ volumes: false, bfLight: 'room' }), embryos(0), { ledNow: 5, ledAsked: 40 })), /loaded plan/), undefined);
 });
 
 test('lines: the overview with no dark and flat is said, for either kind of run', () => {

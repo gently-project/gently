@@ -223,13 +223,13 @@ const RunPreflight = (() => {
             }
         }
 
-        // ── the LED: the plan's brightness against the Light panel's ──
-        // The run sets its own before every frame, so a panel left at
-        // another number is not what the frames are lit at.
-        if (plan.bf.enabled && plan.bf.light === 'led' && plan.bf.ledPct != null
-            && ctx.ledNow != null && ctx.ledNow !== plan.bf.ledPct) {
-            add('warn', `The LED is at ${ctx.ledNow} % on Scope, but this run will set it to ${plan.bf.ledPct} %.`,
-                [{ action: 'led-now', label: `Use ${ctx.ledNow} %` }]);
+        // ── the LED: what a loaded plan was saved with, against what it is at ──
+        // The run is lit at what the LED is at. A plan loaded with another
+        // brightness changes nothing by itself: it is said, with the press.
+        if (plan.bf.enabled && plan.bf.light === 'led' && ctx.ledAsked != null
+            && ctx.ledNow != null && ctx.ledNow !== ctx.ledAsked) {
+            add('warn', `The loaded plan was saved with the LED at ${ctx.ledAsked} %; the LED is at ${ctx.ledNow} %, and the run uses that.`,
+                [{ action: 'led-asked', label: `Set the LED to ${ctx.ledAsked} %` }]);
         }
 
         // ── the overview's dark and flat ──

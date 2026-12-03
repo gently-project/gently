@@ -2696,6 +2696,7 @@ const OperateManager = (function () {
         if (!t) return;
         if (t.kind === 'standing_timelapse' && t.structure) {
             try { fillPlan(AcquisitionPlan.fromStructure(t.structure)); } catch (e) { toastFail('That plan could not be read'); return; }
+            _ledAsked = ledAskedBy(t.structure);
             _loaded = { id: t.id, name: t.name || t.id, edited: false };
             // A pending change: the embryos do not hold it yet, and a form
             // that follows the embryos would write theirs back over it.
@@ -2803,6 +2804,8 @@ const OperateManager = (function () {
         if (b) { b.disabled = true; b.textContent = 'Working…'; }
         try {
             if (_mode === 'adaptive') {
+                // The LED as it is now, not as it was last read: the run holds what Start sends.
+                if (typeof LightPanel !== 'undefined') { try { await LightPanel.refresh(); followLed(true); } catch (_) { /* as last read */ } }
                 const plan = readPlan();
                 // A brightfield frame is of the field. It is taken with no
                 // embryo registered, so the run is not refused for having none.
@@ -2814,6 +2817,10 @@ const OperateManager = (function () {
                 // what goes on the wire, and what the run view says back.
                 // A saved plan, loaded and left as it was, is run as that
                 // tactic: the run is then filed as what it was loaded from.
+                // Saved with another LED brightness than the LED has, it is not
+                // that plan any more: the tactic would set its own, and the
+                // sentence says the rig's.
+                if (_loaded && _ledAsked != null && _ledAsked !== plan.bf.ledPct) _loaded.edited = true;
                 if (_loaded && !_loaded.edited && !(_setupItem && _setupItem.id)) {
                     const d = await postJSON('/api/operate/run-tactic',
                         { library_id: _loaded.id, embryo_ids: ids, scope: _targetScope });
@@ -2994,7 +3001,7 @@ const OperateManager = (function () {
             const sel = $('op-plan-bf-light');
             if (sel) sel.value = ledOpen ? 'led' : 'room';
             const led = $('op-plan-bf-led');
-            if (led && pct != null) { led.value = pct; _ledFollows = false; }
+            if (led && pct != null) led.value = pct;
             const exp = $('op-plan-bf-exposure');
             if (exp && Number.isFinite(ms) && ms > 0) exp.value = ms;
             _planDirty = true;
@@ -3007,29 +3014,55 @@ const OperateManager = (function () {
         }
     }
 
-    // The plan's LED brightness is the Light panel's until it is stated:
-    // typed in either of its fields, or filled from a plan. The LED set to
-    // 5 % on Scope and a run started is a run at 5 %, not at the form's 1.
-    let _ledFollows = true;
-    function followLed() {
+    // ══ ONE LED BRIGHTNESS: THE RIG'S ═════════════════════════════════════
+    // The plan had a brightness of its own, 1 % until typed over, that the
+    // run set before every frame: the LED put to 5 % in the Light panel and
+    // a run started was a run at 1 %. Now there is one number. The Light
+    // panel, the Overview frames field on Scope and Acquisition's LED row
+    // all show the LED and all set it; Start sends what it is at, and the
+    // run holds that for every frame.
+    // What a plan loaded by hand was saved with, where it names one: said
+    // before the run starts, with the press that sets it. Never applied unasked.
+    let _ledAsked = null;
+    const ledAskedBy = structure => {
+        const bf = (structure || {}).bf;
+        return bf && bf.enabled !== false && (bf.light || 'led') === 'led' && bf.led_intensity_pct != null
+            ? Number(bf.led_intensity_pct) : null;
+    };
+
+    /** The fields show what the LED is at. `force` writes over one being typed in. */
+    function followLed(force) {
         const pct = Number((SharedState.get('light') || {}).ledPct);
         const led = $('op-plan-bf-led');
-        if (!_ledFollows || !led || !Number.isFinite(pct) || pct <= 0) return;
+        if (!led || !Number.isFinite(pct) || pct <= 0) return;
+        if (!force && document.activeElement === led) return;
         const v = String(Math.max(1, Math.min(100, Math.round(pct))));
+        const acq = $('op-plan-bf-led-acq');
+        if (force && acq) acq.value = v;
         if (led.value === v) return;
         led.value = v;
-        // Not _planDirty: nobody typed. The dark and flat are per brightness.
+        // Not _planDirty: nobody typed a plan. The dark and flat are per brightness.
         renderPlan();
         if (typeof BrightfieldRefs !== 'undefined') BrightfieldRefs.refresh();
     }
 
-    /** The plan's LED brightness, set from outside its own field on Scope. */
-    function setPlanLed(pct) {
-        const led = $('op-plan-bf-led');
-        if (!led) return;
-        _ledFollows = false;
-        led.value = pct;
-        led.dispatchEvent(new Event('change', { bubbles: true }));
+    /** Set the LED itself, from either of the plan's fields; what it then reads as is shown. */
+    async function setLed(pct) {
+        const n = Number(pct);
+        if (Number.isInteger(n) && n >= AcquisitionPlan.LED_PCT.min && n <= AcquisitionPlan.LED_PCT.max) {
+            try {
+                const r = await postJSON('/api/devices/led/intensity', { pct: n });
+                if (r && r.success === false) throw new Error(r.error || 'refused');
+                _ledAsked = null;
+            } catch (e) {
+                toastFail(`The LED was not set (${why(e)})`);
+            }
+        } else {
+            toastFail(`LED brightness is a whole percent from ${AcquisitionPlan.LED_PCT.min} to ${AcquisitionPlan.LED_PCT.max}`);
+        }
+        if (typeof LightPanel !== 'undefined') { try { await LightPanel.refresh(); } catch (_) { /* shown as last read */ } }
+        followLed(true);
+        renderPlan();
     }
 
     /** The embryos this run will image, with the labels the sentence uses. */
@@ -3199,7 +3232,11 @@ const OperateManager = (function () {
         // Not through set(): an absent brightness has to CLEAR the field, or
         // the last plan's 40 % is sent with this one.
         const led = $('op-plan-bf-led');
-        if (led) { led.value = plan.bf.ledPct != null ? plan.bf.ledPct : ''; _ledFollows = false; }
+        // The field is the LED: what it is at where that is read, and the
+        // plan's only until it is.
+        if (led) led.value = plan.bf.ledPct != null ? plan.bf.ledPct : '';
+        const ledIsAt = Number((SharedState.get('light') || {}).ledPct);
+        if (led && Number.isFinite(ledIsAt) && ledIsAt > 0) led.value = Math.round(ledIsAt);
         set('op-tl-stop', plan.stop.kind);
         set('op-tl-condval', plan.stop.value);
         set('op-tl-monitor', plan.monitoringMode || 'idle');
@@ -3539,6 +3576,7 @@ const OperateManager = (function () {
             problems,
             routed, powers, limits: _laserLimits,
             ledNow: light.ledPct != null && Number.isFinite(Number(light.ledPct)) ? Math.round(Number(light.ledPct)) : null,
+            ledAsked: _ledAsked,
             head: fd.pos() != null ? { um: fd.pos(), gotoMin: gotoLimits().lo } : null,
             freeBytes: _room && _room.free_bytes != null ? Number(_room.free_bytes) : null,
             refs,
@@ -3657,11 +3695,8 @@ const OperateManager = (function () {
         } else if (action === 'head') {
             const lo = gotoLimits().lo;
             if (lo != null) headTo(lo);
-        } else if (action === 'led-now') {
-            const now = preflightContext(readPlan()).ledNow;
-            if (now == null) return;
-            setPlanLed(now);
-            toast(`The run will light its frames at ${now} %`);
+        } else if (action === 'led-asked') {
+            if (_ledAsked != null) setLed(_ledAsked);
         } else if (action === 'overview') {
             showPane('bottom');
         }
@@ -5014,14 +5049,13 @@ const OperateManager = (function () {
         const ov = $('op-overview-host');
         if (ov) {
             ov.addEventListener('input', () => { _planDirty = true; renderPlan(); });
-            // A brightness typed is a brightness stated: it stops following the Light panel.
-            ov.addEventListener('input', e => { if (e.target.id === 'op-plan-bf-led') _ledFollows = false; });
+            // The brightness field is the LED: set when the number is committed.
+            ov.addEventListener('change', e => { if (e.target.id === 'op-plan-bf-led') setLed(e.target.value); });
             ov.addEventListener('change', () => { _planDirty = true; renderPlan(); });
         }
-        // Acquisition's LED field writes the one on Scope, whose change
-        // re-says the plan and re-reads the dark and flat for that brightness.
+        // Acquisition's LED field is the LED too.
         const ledAcq = $('op-plan-bf-led-acq');
-        if (ledAcq) ledAcq.addEventListener('input', () => setPlanLed(ledAcq.value));
+        if (ledAcq) ledAcq.addEventListener('change', () => setLed(ledAcq.value));
         const match = $('op-ov-match');
         if (match) match.addEventListener('click', useLiveSettings);
         const lib = $('op-lib-list');
@@ -5044,7 +5078,7 @@ const OperateManager = (function () {
         });
         // The light is one of the lines: what it is read as changes them.
         SharedState.on('light', () => { if (_pane === 'acquire') renderPreflight(); });
-        SharedState.on('light', followLed);
+        SharedState.on('light', () => followLed());
         const pause = $('op-run-pause'); if (pause) pause.addEventListener('click', pauseRun);
         const stopb = $('op-run-stop'); if (stopb) stopb.addEventListener('click', stopRun);
         const saveBtn = $('op-plan-save');
@@ -5193,6 +5227,7 @@ const OperateManager = (function () {
         showPane('acquire');
         if (typeof setMode === 'function') setMode('adaptive');
         try { fillPlan(AcquisitionPlan.fromStructure(item.structure || {})); } catch (e) { console.warn('plan item did not fill the pane', e); }
+        _ledAsked = ledAskedBy(item.structure);
         _planDirty = true;
         renderSetupBanner();
         if (typeof renderPlan === 'function') renderPlan();
