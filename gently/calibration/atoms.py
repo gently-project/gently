@@ -22,6 +22,7 @@ import numpy as np
 
 from gently.analysis.core import FitFunction, calculate_focus_score, fit_focus_curve
 from gently.app.tools.hardware_common import select_best_view, select_view_and_crop_roi
+from gently.core.coordinates import scan_geometry
 
 logger = logging.getLogger(__name__)
 
@@ -138,17 +139,8 @@ def fit_line(galvos: np.ndarray, piezos: np.ndarray) -> tuple[float, float, floa
 def geometry(
     top: float, bottom: float, slope: float, offset: float, z_buffer_um: float
 ) -> dict[str, float]:
-    """Volume parameters from the extent and the fit. Same formula as legacy."""
-    buf = z_buffer_um / 100.0  # 0.01° ≈ 1 µm
-    p_top = slope * (top - buf) + offset
-    p_bot = slope * (bottom + buf) + offset
-    return {
-        "galvo_center": (top + bottom) / 2,
-        "galvo_amplitude": (bottom - top) / 2 + buf,
-        "piezo_center": (p_top + p_bot) / 2,
-        "piezo_amplitude": abs(p_bot - p_top) / 2,
-        "z_buffer_um": z_buffer_um,
-    }
+    """Volume parameters from the extent and the fit: the standard scan."""
+    return scan_geometry(top, bottom, slope, offset, z_buffer_um)
 
 
 # ── hardware ────────────────────────────────────────────────────────────────

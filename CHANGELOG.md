@@ -925,6 +925,93 @@ while it ran. Four embryos scanned in 37 s each with the slope agreeing to
 
 ---
 
+## Unreleased — what a voxel is, 2026-12-14
+
+It began with a question about the published perception volumes: is the pixel
+size stored with them, and is it (1.0, 0.1625, 0.1625) µm for all? It was
+stored nowhere, and Z was not 1 µm for any but a few.
+
+**Where 1 µm came from, and why it was not true here**
+
+- Every diSPIM-plugin acquisition on the rig is 50 slices 1 µm apart: 49 µm
+  of piezo travel, about 0.49° of galvo. That is the lab's protocol, and the
+  renderers, the viewer and the paper took it as the stacks' Z.
+- gently's calibration set each embryo's scan from its own extent plus a
+  buffer instead, always cut into 50 slices. So each embryo had a Z step of
+  its own: 0.67 to 1.08 µm across the 105 published embryos, mostly 0.77 or
+  0.82. Renders made at 1 µm are stretched in Z by a fifth to a third, by a
+  different amount for each embryo.
+- The slices follow the light sheet, not the piezo. Two embryos imaged on a
+  fit of about 43 µm/deg, half the real figure, still fill the number of
+  slices the galvo range says they should.
+
+**A stack carries its voxel size**
+
+- `voxel_size_um` (Z, Y, X) is written into every volume's `.meta.yaml` and
+  into the TIFF itself: the resolution tags Fiji reads, and the description.
+  The published set lost its scale because the sidecars were left behind; a
+  TIFF copied out alone now still says what it is. A stack the device layer
+  wrote is stamped in place as it is moved in. Burst frames and batch
+  light-sheet captures get the same (`spim_voxel_size_um`,
+  `gently/core/coordinates.py`; `tiff_scale`, `gently/core/imaging.py`).
+- Z is worked out from the scan the stack was taken with: galvo range ×
+  sheet travel per degree / gaps between slices. It is left empty, not
+  guessed, for a single plane or when the range was not recorded.
+  `SPIM_Z_STEP_UM = 1.0` is gone; nothing read it.
+
+**The sheet travels 101 µm per degree**
+
+- One number for the instrument, from the plugin's own calibrations on
+  TetraSpeck beads: four sessions from October 2025 to December 2026 gave
+  99.9 to 102.6 on side A and 101.3 to 103.0 on side B. A fit made on an
+  embryo scatters from 39 to 122 and reads about 5% low; it steers the
+  focus, it does not set the scale. A first pass used the median of the
+  embryo fits, 95.8, and was corrected the same day.
+
+**An embryo is imaged with the standard scan**
+
+- Calibration now gives every embryo the plugin's scan: 49 µm centred on
+  the embryo, so 50 slices are 1 µm apart and a new stack agrees with the
+  plugin's data and with everything that assumed 1 µm (`scan_geometry`, used
+  by both calibration paths). There is about 10 µm of margin each side of an
+  embryo where there was about 5.
+- The older extent-plus-buffer range is used only when it is the larger: a
+  sample too big for the standard scan, or a Z buffer raised far enough to
+  need more. The Operate tab's Z buffer is unchanged for anyone who raises
+  it; at its default it no longer shortens the scan.
+- A fit more than 20% from the instrument's number does not steer the piezo;
+  the instrument's number does. Fits of 43 and 122 µm/deg were made, and
+  imaged with.
+- An embryo calibrated before this keeps its range until it is calibrated
+  again. Its stacks say their own voxel size either way.
+
+**The 3D view drew twice the scan**
+
+- The scan telemetry doubled the piezo range. The amplitude is the whole
+  range, first slice to last, as the controller takes it.
+
+**The published set**
+
+- `gently-project/gently-perception-benchmark` has `voxel_size_um` in every
+  `annotations.json`, with the inputs it was worked out from
+  (`voxel_size_source`) and a per-timepoint list for the two embryos
+  recalibrated mid-run. Each embryo was traced back to the scan it was taken
+  with: the Gently3 sidecars, the Gently2 database and session files, and
+  the first dataset database for the eight annotated ones. The card has a
+  Voxel size section.
+
+**Not done**
+
+- Volumes already on disk are not backfilled.
+- The (1.0, 0.1625, 0.1625) defaults in the renderers and the viewer still
+  stand; nothing reads the stored value yet.
+- Bottom-camera and brightfield frames carry no pixel size. What a pixel is
+  there depends on the objective under the dish, which the code takes to be
+  10× and nothing records.
+- None of this has run on the rig.
+
+---
+
 ## Notes on how we think about this
 
 Things we've learned building this, roughly in order:

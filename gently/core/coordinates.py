@@ -25,10 +25,16 @@ DEFAULT_OBJECTIVE_MAG = 10.0  # 10x objective on bottom camera
 SPIM_OBJECTIVE_MAG = 40.0  # 40x SPIM objectives
 SPIM_PIXEL_SIZE_UM = DEFAULT_PIXEL_SIZE_UM / SPIM_OBJECTIVE_MAG  # 0.1625 µm/pixel
 # Light-sheet travel per degree of the slice galvo. One number for the
-# instrument: the median of 99 per-embryo calibration fits (quartiles 89.5 and
-# 98.7), which one at a time are too noisy to scale a stack by. Measured on
-# side A; side B's scanner is taken to be the same.
-SPIM_SHEET_UM_PER_DEG = 95.8
+# instrument, from the diSPIM plugin's own calibration on TetraSpeck beads:
+# four sessions, Oct 2025 to Dec 2026, gave 99.9 to 102.6 on side A and 101.3
+# to 103.0 on side B. A fit made on an embryo scatters far wider (39 to 122)
+# and reads about 5% low; it steers the focus, it does not set the scale.
+SPIM_SHEET_UM_PER_DEG = 101.0
+# The scan every diSPIM-plugin acquisition on this rig uses: 50 slices 1 um
+# apart, so 49 um from the first slice to the last.
+SPIM_STANDARD_SCAN_UM = 49.0
+# A fit this far from the instrument's number is not believed (20%).
+SPIM_SLOPE_BELIEVED = (0.8 * SPIM_SHEET_UM_PER_DEG, 1.2 * SPIM_SHEET_UM_PER_DEG)
 
 
 def spim_voxel_size_um(
@@ -49,6 +55,40 @@ def spim_voxel_size_um(
     if slices > 1 and isinstance(galvo, (int, float)) and galvo > 0:
         z = round(float(galvo) * SPIM_SHEET_UM_PER_DEG / (slices - 1), 4)
     return [z, SPIM_PIXEL_SIZE_UM, SPIM_PIXEL_SIZE_UM]
+
+
+def scan_geometry(
+    top: float, bottom: float, slope: float, offset: float, z_buffer_um: float
+) -> dict[str, float]:
+    """The scan an embryo is imaged with, from where calibration found it
+    (``top``/``bottom``, galvo degrees) and its fit (piezo = slope * galvo +
+    offset). Amplitudes are the whole range, first slice to last, as the
+    controller takes them.
+
+    The range is the standard one (``SPIM_STANDARD_SCAN_UM``), centred on the
+    embryo, so 50 slices are 1 um apart like every other stack from this
+    instrument. It used to be the embryo's own extent plus a buffer, which gave
+    each embryo a Z step of its own (0.67 to 1.08 um). That older range is
+    still used when it is the larger: a sample too big for the standard scan,
+    or a buffer asked for that needs more.
+
+    The piezo follows the sheet by the embryo's fit, unless the fit is outside
+    ``SPIM_SLOPE_BELIEVED``; then by the instrument's number, so one bad fit
+    does not defocus a run."""
+    centre = (top + bottom) / 2
+    galvo_range = max(
+        SPIM_STANDARD_SCAN_UM / SPIM_SHEET_UM_PER_DEG,
+        (bottom - top) / 2 + z_buffer_um / 100.0,
+    )
+    lo, hi = SPIM_SLOPE_BELIEVED
+    follow = abs(slope) if lo <= abs(slope) <= hi else SPIM_SHEET_UM_PER_DEG
+    return {
+        "galvo_center": centre,
+        "galvo_amplitude": galvo_range,
+        "piezo_center": slope * centre + offset,
+        "piezo_amplitude": galvo_range * follow,
+        "z_buffer_um": z_buffer_um,
+    }
 
 
 def get_um_per_pixel(
