@@ -25,6 +25,8 @@ import numpy as np
 
 from gently.app.temperature_sampler import temperature_stamp
 from gently.core import spim_alignment
+from gently.core.coordinates import spim_voxel_size_um
+from gently.core.imaging import tiff_scale
 
 logger = logging.getLogger(__name__)
 
@@ -390,8 +392,9 @@ def _persist_burst_to_disk(
                 offset = (i - 1) * (1.0 if mode == "1hz" else 0.0)
             acquired_at = datetime.fromtimestamp(loop_start.timestamp() + offset).isoformat()
 
+        voxel = spim_voxel_size_um(arr.shape, {"galvo_amplitude": galvo_amplitude})
         try:
-            tifffile.imwrite(str(tif_path), arr)
+            tifffile.imwrite(str(tif_path), arr, **tiff_scale(voxel))
         except Exception as exc:
             logger.warning("[%s] burst frame %d TIFF write failed: %s", embryo_id, i, exc)
             continue
@@ -412,6 +415,7 @@ def _persist_burst_to_disk(
             "frame_index": i,
             "shape": list(arr.shape),
             "dtype": str(arr.dtype),
+            "voxel_size_um": voxel,  # Z, Y, X
             "acquired_at": acquired_at,
             "metadata": {
                 "num_slices": int(getattr(embryo, "num_slices", 1))
