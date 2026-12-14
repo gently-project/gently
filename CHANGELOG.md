@@ -1005,10 +1005,29 @@ stored nowhere, and Z was not 1 µm for any but a few.
 - Volumes already on disk are not backfilled.
 - The (1.0, 0.1625, 0.1625) defaults in the renderers and the viewer still
   stand; nothing reads the stored value yet.
-- Bottom-camera and brightfield frames carry no pixel size. What a pixel is
-  there depends on the objective under the dish, which the code takes to be
-  10× and nothing records.
 - None of this has run on the rig.
+
+**The export and the calibration frames say it too**
+
+- `volumes.csv` in an export has `z_um`, `y_um`, `x_um` for every stack,
+  worked out as it is written, so a stack stored before the store wrote its
+  voxel size is given it on the way out.
+- A calibration exposure carries the light-sheet cameras' pixel in its TIFF.
+
+**The bottom camera's pixel is not what the code says, some days**
+
+- An audit of every place an image is written found the bottom camera's
+  frames with no pixel size, or with one taken from a constant: 6.5 µm
+  through a 10× objective, 0.65 µm. The objective under the dish is swapped
+  by hand and nothing records which is in. Brightfield runs since at least
+  2026-10-07 were taken at 40×: two fields 400 µm apart share nothing, and
+  an embryo is 340 pixels long, 55 µm at 0.1625 µm. Light-sheet sessions in
+  November were at 10×.
+- So a brightfield frame's true pixel is 0.1625 µm where the files say 0.65
+  or nothing, and embryos marked in a 40× session were filed at four times
+  their true distance from the frame's centre. Not fixed here: the rig needs
+  somewhere to say which objective is in before a pixel size can be written
+  that is true.
 
 ---
 
