@@ -156,7 +156,7 @@ D:/Gently3/
         ground_truth.yaml                  # human annotations
         timelapse.mp4
         volumes/t{NNNN}.tif
-        volumes/t{NNNN}.meta.yaml          # shape, dtype, acquired_at, metadata
+        volumes/t{NNNN}.meta.yaml          # shape, dtype, voxel_size_um (Z, Y, X; also in the TIFF), acquired_at, metadata
         projections/t{NNNN}.jpg
         traces/t{NNNN}.json               # complete perception record
   agent/

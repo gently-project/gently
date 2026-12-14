@@ -13,8 +13,10 @@ from typing import Any
 import numpy as np
 
 from gently.core import spim_alignment
+from gently.core.coordinates import spim_voxel_size_um
 from gently.core.file_store import utc_of_epoch
 from gently.core.hardware_sequence import record_of
+from gently.core.imaging import tiff_scale
 from gently.harness import calibration_gate
 from gently.harness.tools.helpers import ctx_get, get_embryo_or_error
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
@@ -554,7 +556,7 @@ async def batch_lightsheet(galvo_position: float = 0.0, context: dict | None = N
         import tifffile
 
         save_path = save_dir / f"{eid}.tiff"
-        tifffile.imwrite(str(save_path), img)
+        tifffile.imwrite(str(save_path), img, **tiff_scale(spim_voxel_size_um(img.shape)))
 
     logger.info("Saved %d images to %s", len(images), save_dir)
 

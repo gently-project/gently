@@ -15,6 +15,8 @@ This module is the SINGLE SOURCE OF TRUTH for coordinate conversions.
 All other files should import from here.
 """
 
+from collections.abc import Sequence
+
 # Default optical parameters for bottom detection camera
 DEFAULT_PIXEL_SIZE_UM = 6.5
 DEFAULT_OBJECTIVE_MAG = 10.0  # 10x objective on bottom camera
@@ -22,7 +24,31 @@ DEFAULT_OBJECTIVE_MAG = 10.0  # 10x objective on bottom camera
 # SPIM light-sheet path (used for volume acquisition)
 SPIM_OBJECTIVE_MAG = 40.0  # 40x SPIM objectives
 SPIM_PIXEL_SIZE_UM = DEFAULT_PIXEL_SIZE_UM / SPIM_OBJECTIVE_MAG  # 0.1625 µm/pixel
-SPIM_Z_STEP_UM = 1.0  # Z-step between slices
+# Light-sheet travel per degree of the slice galvo. One number for the
+# instrument: the median of 99 per-embryo calibration fits (quartiles 89.5 and
+# 98.7), which one at a time are too noisy to scale a stack by. Measured on
+# side A; side B's scanner is taken to be the same.
+SPIM_SHEET_UM_PER_DEG = 95.8
+
+
+def spim_voxel_size_um(
+    shape: Sequence[int], calibration: dict | None = None, side: str = "A"
+) -> list[float | None]:
+    """(Z, Y, X) in µm of a light-sheet stack of this shape, taken with this
+    calibration. The slices follow the sheet, so Z is the galvo's range
+    (``galvo_amplitude``, peak to peak, as the controller takes it) over the
+    gaps between slices: it differs embryo to embryo, and is None for a single
+    plane or when the range was not recorded. Not 1 µm, which the stacks were
+    long assumed to be."""
+    cal = calibration or {}
+    if str(side).upper() == "B":
+        cal = cal.get("B") or {}
+    galvo = cal.get("galvo_amplitude")
+    slices = shape[-3] if len(shape) >= 3 else 1
+    z = None
+    if slices > 1 and isinstance(galvo, (int, float)) and galvo > 0:
+        z = round(float(galvo) * SPIM_SHEET_UM_PER_DEG / (slices - 1), 4)
+    return [z, SPIM_PIXEL_SIZE_UM, SPIM_PIXEL_SIZE_UM]
 
 
 def get_um_per_pixel(

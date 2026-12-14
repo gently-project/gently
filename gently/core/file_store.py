@@ -76,6 +76,8 @@ import yaml
 
 from gently._version import build_commit, build_id
 
+from .coordinates import spim_voxel_size_um
+from .imaging import stamp_tiff_scale, tiff_scale
 from .store_types import (
     EmbryoInfo,
     GroundTruthEntry,
@@ -1339,7 +1341,14 @@ class FileStore:
 
         # minisblack said outright: left to guess, tifffile stores a stack of
         # three or four slices as one RGB image.
-        tifffile.imwrite(str(vol_path), volume, compression="zlib", photometric="minisblack")
+        voxel = spim_voxel_size_um(volume.shape, (metadata or {}).get("calibration"), side)
+        tifffile.imwrite(
+            str(vol_path),
+            volume,
+            compression="zlib",
+            photometric="minisblack",
+            **tiff_scale(voxel),
+        )
 
         # Write sidecar metadata
         meta = {
@@ -1349,6 +1358,7 @@ class FileStore:
             "side": str(side).upper(),
             "shape": list(volume.shape),
             "dtype": str(volume.dtype),
+            "voxel_size_um": voxel,  # Z, Y, X
             "acquired_at": acquired_at or _now(),
             "acquired_at_utc": acquired_at_utc or _in_utc(acquired_at),
             "metadata": metadata,
@@ -1412,6 +1422,12 @@ class FileStore:
 
             volume = load_volume(canonical)
 
+        voxel = spim_voxel_size_um(volume.shape, (metadata or {}).get("calibration"), side)
+        try:
+            stamp_tiff_scale(canonical, voxel)
+        except Exception as exc:  # the stack is kept either way; the sidecar says it too
+            logger.warning("%s: voxel size not written into the TIFF: %s", canonical.name, exc)
+
         # Write sidecar metadata
         meta = {
             "session_id": session_id,
@@ -1420,6 +1436,7 @@ class FileStore:
             "side": str(side).upper(),
             "shape": list(volume.shape),
             "dtype": str(volume.dtype),
+            "voxel_size_um": voxel,  # Z, Y, X
             "acquired_at": acquired_at or _now(),
             "acquired_at_utc": acquired_at_utc or _in_utc(acquired_at),
             "metadata": metadata,

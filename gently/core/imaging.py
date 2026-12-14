@@ -22,6 +22,7 @@ import base64
 import io
 import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -704,6 +705,43 @@ def counts_montage(volume: np.ndarray, n_slices: int = 6) -> tuple[np.ndarray, d
         "planes": [int(i) for i in indices],
         "cols": int(n_cols),
     }
+
+
+def tiff_scale(voxel_um: Sequence[float | None]) -> dict[str, Any]:
+    """``tifffile.imwrite`` arguments that put a stack's (Z, Y, X) µm in the
+    file itself: the resolution tags Fiji reads, and ``voxel_size_um`` in the
+    description. A TIFF is copied out without its sidecar, and a published set
+    of these stacks went out with no scale at all."""
+    _z, y, x = voxel_um
+    if not x or not y:
+        raise ValueError("a stack's scale needs its pixel size")
+    return {
+        "resolution": (1e4 / x, 1e4 / y),
+        "resolutionunit": "CENTIMETER",
+        "metadata": {"voxel_size_um": list(voxel_um)},
+    }
+
+
+def stamp_tiff_scale(path: Path, voxel_um: Sequence[float | None]) -> None:
+    """The same, onto a TIFF already on disk, in place: a stack the device
+    layer wrote is moved into the session, not written again."""
+    if _tifffile is None:
+        raise RuntimeError("tifffile is not available")
+    scale = tiff_scale(voxel_um)
+    with _tifffile.TiffFile(str(path), mode="r+") as tf:
+        tags = tf.pages.first.tags
+        described = tags.get("ImageDescription")
+        try:
+            doc = json.loads(described.value) if described is not None else None
+        except (TypeError, ValueError):
+            doc = None
+        if described is not None and isinstance(doc, dict):  # tifffile's own, kept whole
+            described.overwrite(json.dumps({**doc, **scale["metadata"]}))
+        for name, per_cm in zip(("XResolution", "YResolution"), scale["resolution"], strict=True):
+            if name in tags:
+                tags[name].overwrite((round(per_cm * 1000), 1000))
+        if "ResolutionUnit" in tags:
+            tags["ResolutionUnit"].overwrite(3)  # centimetre
 
 
 def write_counts_projection(arr: np.ndarray, layout: dict[str, Any], output_path: Path) -> Path:
