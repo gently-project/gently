@@ -48,6 +48,8 @@ from typing import Any
 
 import yaml
 
+from .coordinates import spim_voxel_size_um
+
 logger = logging.getLogger(__name__)
 
 Progress = Callable[[int, int, str], None]
@@ -1465,6 +1467,11 @@ def export_session(
             _copy(Path(v["file_path"]), edir / "volumes" / name, step)
             meta = v.get("metadata") or {}
             shape = v.get("shape") or []
+            # Worked out here, not read back: a stack stored before the store
+            # wrote its voxel size is given it on the way out.
+            z_um, y_um, x_um = spim_voxel_size_um(
+                shape, meta.get("calibration"), meta.get("side") or "A"
+            )
             vol_rows.append(
                 {
                     "file": f"volumes/{name}",
@@ -1474,6 +1481,9 @@ def export_session(
                     "z": shape[0] if len(shape) == 3 else "",
                     "y": shape[-2] if len(shape) >= 2 else "",
                     "x": shape[-1] if len(shape) >= 2 else "",
+                    "z_um": "" if z_um is None else z_um,
+                    "y_um": y_um,
+                    "x_um": x_um,
                     "dtype": v.get("dtype"),
                     "num_slices": meta.get("num_slices"),
                     "exposure_ms": meta.get("exposure_ms"),
@@ -1497,6 +1507,9 @@ def export_session(
                     "z",
                     "y",
                     "x",
+                    "z_um",
+                    "y_um",
+                    "x_um",
                     "dtype",
                     "num_slices",
                     "exposure_ms",
@@ -1699,7 +1712,8 @@ def export_session(
         "-------------",
         "  <embryo>/volumes/<embryo>_t0001.tif ...   one 3D TIFF per timepoint,"
         " sorted = time order",
-        "  <embryo>/volumes.csv                      when each was taken and with what settings",
+        "  <embryo>/volumes.csv                      when each was taken, its settings and its",
+        "                                            voxel size (z_um, y_um, x_um; Z varies)",
         "  <embryo>/projections/                     the per-timepoint JPEG projections",
         "  <embryo>/calibration/                     the calibration runs (frames, plots, fit)",
         "  bf/bf_f0001_<date-time>.tif ...         the brightfield overview frames, in order;"

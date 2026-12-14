@@ -221,8 +221,14 @@ class CalibrationRecord:
             return
         import tifffile
 
+        from .coordinates import spim_voxel_size_um
+        from .imaging import tiff_scale
+
         # As it came off the camera: no scaling, so a score can be recomputed.
-        tifffile.imwrite(str(target), arr, compression="zlib")
+        # The exposures are the light-sheet cameras', so the pixel is theirs.
+        tifffile.imwrite(
+            str(target), arr, compression="zlib", **tiff_scale(spim_voxel_size_um(arr.shape))
+        )
 
     # ── closing ─────────────────────────────────────────────────────────
     def finish(

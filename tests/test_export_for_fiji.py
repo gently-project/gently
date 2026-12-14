@@ -208,6 +208,7 @@ class TestTheRecord:
         vols = _rows(out / "A_embryo_1" / "volumes.csv")
         assert vols[0]["file"] == "volumes/A_embryo_1_t0001.tif" and vols[0]["z"] == "4"
         assert vols[0]["laser_488_pct"] == "3.0" and vols[0]["exposure_ms"] == "10.0"
+        assert vols[0]["y_um"] == vols[0]["x_um"] == "0.1625" and "z_um" in vols[0]
         bf = _rows(out / "bf" / "bf.csv")
         assert [d["frame"] for d in bf] == ["1", "2"] and bf[0]["x_um"] == "-440.0"
 
