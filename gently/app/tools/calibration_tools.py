@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from gently.core import spim_alignment
+from gently.core.coordinates import SPIM_SHEET_UM_PER_DEG, scan_geometry
 
 logger = logging.getLogger(__name__)
 
@@ -716,9 +717,9 @@ This performs:
 
 Use after detection to prepare an embryo for volume acquisition. Takes ~2-4 minutes per embryo.
 
-The z_buffer_um parameter controls how much empty space is captured above and below the embryo.
-Default is 25\u00b5m. Increase for more context (useful for segmentation), decrease for faster
-acquisition.
+The volume is then taken with the standard scan: 49\u00b5m centred on the embryo, 1\u00b5m between
+slices at 50 slices. z_buffer_um only matters when it asks for more than that (a large sample,
+or extra context for segmentation); the default never does for an embryo.
 
 ``method="scan"`` runs the hardware-timed routine instead: one slice-only scan for the
 extent, piezo-only scans at three galvo positions, a line through every point. Seconds
@@ -1086,23 +1087,10 @@ async def calibrate_embryo(
         slope = (p_bottom - p_top) / (g_bottom - g_top)
         offset = p_top - slope * g_top
 
-        # Calculate volume acquisition parameters from embryo extent
-        # Use detected edges (not calibration positions) for full coverage
-        # Add buffer zone above and below embryo (configurable via z_buffer_um)
-        # Conversion: 0.01° ≈ 1µm, so z_buffer_um / 100 gives degrees
-        volume_buffer_deg = z_buffer_um / 100.0
-
-        galvo_center = (detected_top + detected_bottom) / 2
-        galvo_amplitude = (detected_bottom - detected_top) / 2 + volume_buffer_deg
-
-        # Calculate piezo range using the linear relationship
-        # Include buffer in the range calculation
-        galvo_top_with_buffer = detected_top - volume_buffer_deg
-        galvo_bottom_with_buffer = detected_bottom + volume_buffer_deg
-        piezo_at_top = slope * galvo_top_with_buffer + offset
-        piezo_at_bottom = slope * galvo_bottom_with_buffer + offset
-        piezo_center = (piezo_at_top + piezo_at_bottom) / 2
-        piezo_amplitude = abs(piezo_at_bottom - piezo_at_top) / 2
+        # The standard scan, centred on the embryo (gently.core.coordinates).
+        geo = scan_geometry(detected_top, detected_bottom, slope, offset, z_buffer_um)
+        galvo_center, galvo_amplitude = geo["galvo_center"], geo["galvo_amplitude"]
+        piezo_center, piezo_amplitude = geo["piezo_center"], geo["piezo_amplitude"]
 
         # Store calibration
         embryo.calibration = {
@@ -1204,9 +1192,9 @@ async def calibrate_embryo(
             f"  Offset: {offset:.2f} \u00b5m (piezo at galvo=0)\n"
             f"  Top: galvo={g_top:.3f}\u00b0 \u2192 piezo={p_top:.1f}\u00b5m\n"
             f"  Bottom: galvo={g_bottom:.3f}\u00b0 \u2192 piezo={p_bottom:.1f}\u00b5m\n"
-            f"  Volume params: galvo={galvo_center:.3f}\u00b0\u00b1{galvo_amplitude:.3f}\u00b0, "
-            f"piezo={piezo_center:.1f}\u00b5m\u00b1{piezo_amplitude:.1f}\u00b5m\n"
-            f"  Z buffer: \u00b1{z_buffer_um:.0f}\u00b5m above/below embryo"
+            f"  Scan: galvo {galvo_amplitude:.3f}\u00b0 about {galvo_center:.3f}\u00b0, "
+            f"piezo {piezo_amplitude:.1f}\u00b5m about {piezo_center:.1f}\u00b5m "
+            f"(~{galvo_amplitude * SPIM_SHEET_UM_PER_DEG:.0f}\u00b5m first slice to last)"
         )
 
     except Exception as e:
@@ -1221,8 +1209,8 @@ async def calibrate_embryo(
 Uses Claude vision to detect embryo Z extent for each embryo, then runs focus sweeps.
 Use after detecting multiple embryos.
 
-The z_buffer_um parameter controls how much empty space is captured above and below each embryo.
-Default is 15\u00b5m.""",
+Each is then imaged with the standard scan (49\u00b5m, 1\u00b5m between slices at 50 slices);
+z_buffer_um only matters when it asks for more than that.""",
     category=ToolCategory.CALIBRATION,
     requires_microscope=True,
     examples=[

@@ -21,6 +21,7 @@ import numpy as np
 
 from gently.calibration import atoms
 from gently.core import spim_alignment
+from gently.core.coordinates import SPIM_SHEET_UM_PER_DEG
 from gently.harness.tools.helpers import ctx_get, get_embryo_or_error
 
 logger = logging.getLogger(__name__)
@@ -316,8 +317,8 @@ async def scan_calibrate(
         f"  Slope: {slope:.2f} µm/deg\n"
         f"  Offset: {offset:.2f} µm (piezo at galvo=0)\n"
         f"  Fit: {len(points)} points, R² {r2:.3f}\n"
-        f"  Volume params: galvo={geo['galvo_center']:.3f}°±{geo['galvo_amplitude']:.3f}°, "
-        f"piezo={geo['piezo_center']:.1f}µm±{geo['piezo_amplitude']:.1f}µm\n"
-        f"  Z buffer: ±{z_buffer_um:.0f}µm above/below embryo\n"
+        f"  Scan: galvo {geo['galvo_amplitude']:.3f}° about {geo['galvo_center']:.3f}°, "
+        f"piezo {geo['piezo_amplitude']:.1f}µm about {geo['piezo_center']:.1f}µm "
+        f"(~{geo['galvo_amplitude'] * SPIM_SHEET_UM_PER_DEG:.0f}µm first slice to last)\n"
         "  " + "\n  ".join(said)
     )

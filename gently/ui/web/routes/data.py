@@ -860,18 +860,20 @@ def create_router(server) -> APIRouter:
         last = getattr(agent, "last_scan_geometry", None) if agent else None
         if isinstance(last, dict):
             return last
-        # Nominal defaults (calibration defaults; no acquisition yet).
+        # Nominal defaults: the standard scan (no acquisition yet).
+        from gently.core.coordinates import SPIM_SHEET_UM_PER_DEG, SPIM_STANDARD_SCAN_UM
+
         num_slices = 50
-        piezo_amplitude = 25.0
+        piezo_amplitude = SPIM_STANDARD_SCAN_UM
         piezo_center = 50.0
-        z_extent = 2.0 * piezo_amplitude
+        z_extent = piezo_amplitude
         return {
             "embryo_id": None,
             "stage_position_um": {"x": None, "y": None},
             "scan": {
                 "num_slices": num_slices,
                 "exposure_ms": 10.0,
-                "galvo_amplitude_deg": 0.5,
+                "galvo_amplitude_deg": SPIM_STANDARD_SCAN_UM / SPIM_SHEET_UM_PER_DEG,
                 "galvo_center_deg": 0.0,
                 "piezo_amplitude_um": piezo_amplitude,
                 "piezo_center_um": piezo_center,
@@ -879,8 +881,8 @@ def create_router(server) -> APIRouter:
             "derived": {
                 "z_extent_um": z_extent,
                 "slice_spacing_um": z_extent / (num_slices - 1),
-                "z_min_um": piezo_center - piezo_amplitude,
-                "z_max_um": piezo_center + piezo_amplitude,
+                "z_min_um": piezo_center - piezo_amplitude / 2,
+                "z_max_um": piezo_center + piezo_amplitude / 2,
             },
             "mode": "sheet",
             "ts": None,

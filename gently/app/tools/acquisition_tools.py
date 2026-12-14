@@ -45,7 +45,9 @@ def _publish_scan_geometry(
     """
     from gently.core import EventType, get_event_bus
 
-    z_extent_um = 2.0 * piezo_amplitude
+    # The amplitude is the whole range, first slice to last, as the controller
+    # takes it. It was doubled here, and the 3D view drew twice the scan.
+    z_extent_um = piezo_amplitude
     slice_spacing_um = z_extent_um / (num_slices - 1) if num_slices > 1 else 0.0
     sx = stage_position.get("x") if stage_position else None
     sy = stage_position.get("y") if stage_position else None
@@ -64,8 +66,8 @@ def _publish_scan_geometry(
         "derived": {
             "z_extent_um": z_extent_um,
             "slice_spacing_um": slice_spacing_um,
-            "z_min_um": piezo_center - piezo_amplitude,
-            "z_max_um": piezo_center + piezo_amplitude,
+            "z_min_um": piezo_center - piezo_amplitude / 2,
+            "z_max_um": piezo_center + piezo_amplitude / 2,
         },
         # diSPIM here is scanned-light-sheet only; a future pencil/beam tool
         # would emit "pencil". See the 3D optical-space view notes.
