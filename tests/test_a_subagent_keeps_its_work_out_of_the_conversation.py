@@ -309,3 +309,13 @@ async def test_a_critical_wake_is_not_put_to_the_watch():
     await router._flush()
 
     assert len(woken) == 1 and client.requests == []
+
+
+def test_no_role_runs_on_the_fast_tier() -> None:
+    """A subagent's answer is acted on without being re-read against the
+    material, so it is not the place to save on the model."""
+    from gently.harness.subagents import ROLES
+
+    assert all(role.tier != "fast" for role in ROLES.values()), {
+        name: role.tier for name, role in ROLES.items()
+    }

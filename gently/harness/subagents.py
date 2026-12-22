@@ -51,8 +51,10 @@ class Role:
     when: str  # one line for the delegating tool's description
     system: str
     tools: tuple[str, ...]
-    tier: str = "fast"  # an attribute of settings.models
-    effort: str = "low"
+    # A subagent's answer is acted on unread, so it runs on the same model as
+    # the agent that asked. The saving is in the context, not in the model.
+    tier: str = "main"  # an attribute of settings.models
+    effort: str = "medium"
     max_turns: int = 8  # model calls; the last one must answer
     max_tokens: int = 200_000  # input + output over the whole run
     hardware: bool = False  # may it call tools that need the microscope
