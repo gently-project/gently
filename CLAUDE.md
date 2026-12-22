@@ -164,7 +164,7 @@ D:/Gently3/
     campaigns/{id}_{slug}/                 # a root campaign is a project; phases are child campaigns
       campaign.yaml                        # + strains[] and references[] on a root
       plan/current.yaml
-      plan/history/{YYYYMMDD_HHMM}.yaml
+      plan/history/{YYYYMMDD_HHMM}_v{N}.yaml
       templates/{name}.yaml
     session_intents/{session_id}.yaml
     planned_sessions/{id}.yaml
