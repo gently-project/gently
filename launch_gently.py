@@ -202,25 +202,13 @@ def _open_browser(url: str) -> None:
 _reconnect_log = logging.getLogger("gently.app.launch")
 
 
-async def _attach_microscope(client, store) -> int:
-    """Configure the device session + register microscope tools for a connected
-    client. Used both at boot and when reconnecting to a device layer that was
-    started from the launch gate / Devices panel. Returns the tool count."""
+async def _attach_microscope(client, store) -> None:
+    """Configure the device session for a connected client."""
     try:
         await client.configure_device_session(str(store.incoming_dir))
         logger.info("Device session configured: volume_dir=%s", store.incoming_dir)
     except Exception as e:
         logger.error("Failed to configure device session (volumes will be slow): %s", e)
-    try:
-        from gently.harness.microscope import register_microscope_tools
-
-        n = register_microscope_tools(client)
-        if n:
-            logger.info("Registered %d microscope tools from device layer", n)
-        return n
-    except Exception as e:
-        logger.debug("Auto-tool registration skipped: %s", e)
-        return 0
 
 
 async def _watch_device_layer(agent, client, viz_server, store) -> None:
@@ -459,7 +447,7 @@ async def main(
                 http_url,
             )
 
-    # Configure the device session + register microscope tools if the client
+    # Configure the device session if the client
     # connected at boot (an already-running device layer). If the device layer is
     # started later, _watch_device_layer attaches the agent once it's usable.
     if client and client.is_connected:

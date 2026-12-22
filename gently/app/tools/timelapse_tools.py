@@ -6,44 +6,11 @@ Tools for managing adaptive timelapse acquisitions.
 
 from gently.harness.roles import DEFAULT_ROLE
 from gently.harness.tools.helpers import (
-    ctx_get,
     get_embryo_or_error,
     require_agent,
-    require_developmental_tracker,
     require_timelapse_orchestrator,
 )
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
-
-
-@tool(
-    name="generate_bluesky_plan",
-    description="Generate a Bluesky acquisition plan from a scientific goal",
-    category=ToolCategory.EXPERIMENT,
-)
-async def generate_bluesky_plan(
-    goal: str,
-    embryo_ids: list[str],
-    plan_type: str = "adaptive_timelapse",
-    parameters: dict | None = None,
-    context: dict | None = None,
-) -> str:
-    """Generate Bluesky plan"""
-    agent = ctx_get(context, "agent")
-
-    if not agent:
-        return "Error: No agent context"
-
-    try:
-        result = await agent._generate_bluesky_plan(
-            goal=goal,
-            embryo_ids=embryo_ids,
-            plan_type=plan_type,
-            parameters=parameters or {},
-        )
-        return result
-
-    except Exception as e:
-        return f"Error generating plan: {str(e)}"
 
 
 @tool(
@@ -612,68 +579,6 @@ def enable_pre_hatching_speedup(
 
 
 @tool(
-    name="classify_embryo_stage",
-    description="Use Claude Vision to classify the current developmental stage of an embryo",
-    category=ToolCategory.ANALYSIS,
-)
-async def classify_embryo_stage(embryo_id: str, context: dict | None = None) -> str:
-    """Classify embryo stage"""
-    agent, err = require_agent(context)
-    if err:
-        return err
-
-    embryo, err = get_embryo_or_error(agent, embryo_id)
-    if err:
-        return err
-
-    if not embryo.recent_images:
-        return f"No images available for {embryo_id}. Acquire a volume first."
-
-    latest = embryo.recent_images[-1]
-
-    # Initialize tracker if needed
-    if not hasattr(agent, "developmental_tracker") or agent.developmental_tracker is None:
-        from ..developmental_tracker import DevelopmentalTracker
-
-        agent.developmental_tracker = DevelopmentalTracker(
-            claude_client=agent.claude,
-            model=agent.model,
-        )
-
-    recent = []
-    for img in embryo.recent_images[-5:]:
-        recent.append(
-            {
-                "timepoint": img.timepoint,
-                "b64_image": img.max_projection_b64,
-            }
-        )
-
-    result = agent.developmental_tracker.classify_stage(
-        image_b64=latest.max_projection_b64,
-        embryo_id=embryo.id,
-        timepoint=latest.timepoint,
-        recent_images=recent,
-    )
-
-    lines = [
-        f"Stage Classification for {embryo.id}:",
-        f"  Stage: {result.stage.value}",
-        f"  Confidence: {result.confidence}",
-        f"  Reasoning: {result.reasoning}",
-    ]
-
-    if result.predicted_minutes_to_hatching is not None:
-        hours = result.predicted_minutes_to_hatching / 60
-        lines.append(
-            f"  Predicted time to hatching: ~{hours:.1f} hours"
-            f" ({result.predicted_minutes_to_hatching} min)"
-        )
-
-    return "\n".join(lines)
-
-
-@tool(
     name="get_stage_history",
     description="Get the developmental stage progression history for an embryo",
     category=ToolCategory.ANALYSIS,
@@ -684,9 +589,7 @@ def get_stage_history(embryo_id: str, context: dict | None = None) -> str:
     if err:
         return err
 
-    # Prefer the live perception session (the orchestrator's Perceiver, which the
-    # agent shares). The DevelopmentalTracker below is only populated by manual
-    # classify_embryo_stage calls, so it is usually empty in autonomous runs.
+    # The live perception session: the orchestrator's Perceiver, which the agent shares.
     perceiver = getattr(agent, "perceiver", None)
     session = perceiver.get_session(embryo_id) if perceiver else None
     if session is not None and getattr(session, "current_stage", None):
@@ -710,27 +613,7 @@ def get_stage_history(embryo_id: str, context: dict | None = None) -> str:
                 lines.append("  ** potentially ARRESTED **")
         return "\n".join(lines)
 
-    tracker, err = require_developmental_tracker(agent)
-    if err:
-        return err
-
-    summary = tracker.get_progression_summary(embryo_id)
-
-    if summary["observations"] == 0:
-        return f"No stage classifications for {embryo_id}. Use classify_embryo_stage first."
-
-    lines = [
-        f"Stage Progression for {embryo_id}:",
-        f"  Current stage: {summary['current_stage']} ({summary['current_confidence']})",
-        f"  Observations: {summary['observations']}",
-        f"  Stages observed: {', '.join(summary['stages_observed'])}",
-    ]
-
-    if summary["predicted_minutes_to_hatching"] is not None:
-        hours = summary["predicted_minutes_to_hatching"] / 60
-        lines.append(f"  Predicted time to hatching: ~{hours:.1f} hours")
-
-    return "\n".join(lines)
+    return f"No stage observations for {embryo_id} yet."
 
 
 def _perceiver_hatching_estimate(session) -> float | None:
@@ -785,8 +668,6 @@ def predict_hatching(
     if err:
         return err
 
-    # Prefer the live perception session; the DevelopmentalTracker is usually
-    # empty in autonomous runs (only manual classify_embryo_stage feeds it).
     perceiver = getattr(agent, "perceiver", None)
 
     def _perc_line(eid: str):
@@ -818,63 +699,9 @@ def predict_hatching(
             if line:
                 return f"Hatching prediction for {embryo_id} (live perception):\n{line}"
 
-    tracker, err = require_developmental_tracker(agent)
-    if err:
-        return err
-
-    if all_embryos:
-        embryo_ids = list(agent.experiment.embryos.keys())
-        predictions = tracker.get_all_predictions(embryo_ids)
-
-        if not predictions:
-            return "No predictions available. Use classify_embryo_stage on embryos first."
-
-        lines = ["Hatching Predictions:", ""]
-
-        for eid, pred in predictions.items():
-            lines.append(f"  {eid}:")
-            lines.append(f"    Current stage: {pred.current_stage.value}")
-            lines.append(
-                f"    Predicted: {pred.predicted_hours:.1f}h ({pred.predicted_minutes} min)"
-            )
-            lines.append(f"    Range: {pred.range_hours[0]:.1f} - {pred.range_hours[1]:.1f}h")
-            lines.append(f"    Confidence: {pred.confidence}")
-            lines.append("")
-
-        lines.append("Development Rates:")
-        for eid in predictions.keys():
-            rate = tracker.estimate_development_rate(eid)
-            if rate:
-                rate_pct = (rate - 1.0) * 100
-                speed = "faster" if rate > 1.0 else "slower"
-                lines.append(f"  {eid}: {abs(rate_pct):.1f}% {speed} than standard")
-
-        return "\n".join(lines)
-
-    else:
-        if not embryo_id:
-            return "Specify embryo_id or set all_embryos=True"
-
-        pred = tracker.get_hatching_prediction(embryo_id)
-        if not pred:
-            return f"No prediction available for {embryo_id}. Use classify_embryo_stage first."
-
-        lines = [
-            f"Hatching Prediction for {embryo_id}:",
-            f"  Current stage: {pred.current_stage.value}",
-            f"  Predicted time to hatching: {pred.predicted_hours:.1f} hours"
-            f" ({pred.predicted_minutes} min)",
-            f"  Confidence interval: {pred.range_hours[0]:.1f} - {pred.range_hours[1]:.1f} hours",
-            f"  Classification confidence: {pred.confidence}",
-        ]
-
-        rate = tracker.estimate_development_rate(embryo_id)
-        if rate:
-            rate_pct = (rate - 1.0) * 100
-            speed = "faster" if rate > 1.0 else "slower"
-            lines.append(f"  Development rate: {abs(rate_pct):.1f}% {speed} than standard")
-
-        return "\n".join(lines)
+    if not all_embryos and not embryo_id:
+        return "Specify embryo_id or set all_embryos=True"
+    return "No stage observations yet, so no hatching prediction."
 
 
 @tool(

@@ -99,7 +99,7 @@ for its conversation history, not just its embryos.
 CV_SUBAGENT = """
 # Perception & Analysis
 
-You see and reason about embryo development through three channels:
+You see and reason about embryo development through two channels:
 
 1. **Live perception (the perceiver).** During a timelapse a vision-language
    perceiver classifies each acquired volume's developmental stage and tracks
@@ -111,18 +111,8 @@ You see and reason about embryo development through three channels:
    your primary signal for "how is it developing?" and for deciding whether to
    adapt acquisition.
 
-2. **On-demand vision (`analyze_volume`).** Ask Claude Vision a specific
-   question about an acquired volume (e.g. "is the reporter saturating?",
-   "describe the morphology"). Requires a volume in this session — acquire one
-   first with `acquire_volume` if none exists.
-
-3. **Stage tools.** `classify_embryo_stage` (a vision spot-check of the latest
-   image), `get_stage_history`, and `predict_hatching` — the latter two read the
-   live perceiver when available, so they work without a manual classify call.
-
-Prefer the live perception snapshot + `get_recent_perceptions` for routine
-"what stage / is anything stuck" questions; reach for `analyze_volume` when you
-need a specific visual judgement about a particular volume.
+2. **Stage tools.** `get_stage_history` and `predict_hatching` read the same
+   live perceiver.
 """
 
 

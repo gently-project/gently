@@ -17,7 +17,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import numpy as np
@@ -880,8 +880,8 @@ class MicroscopyAgent:
     async def attach_hardware(self):
         """Wire the agent to a now-connected microscope (idempotent).
 
-        Configures the device session (volume staging dir), registers the
-        microscope tools, and starts the live telemetry monitors. Called by the
+        Configures the device session (volume staging dir) and starts the live
+        telemetry monitors. Called by the
         device-layer watcher when the layer reaches 'ready' — so hardware brought
         up mid-session (from the launch gate or the Devices panel) becomes fully
         usable without a relaunch. The timelapse orchestrator already holds the
@@ -893,18 +893,12 @@ class MicroscopyAgent:
             await self.client.configure_device_session(str(self.store.incoming_dir))
         except Exception as e:
             logger.warning(f"configure_device_session failed on attach: {e}")
-        try:
-            from gently.harness.microscope import register_microscope_tools
-
-            register_microscope_tools(self.client)
-        except Exception as e:
-            logger.debug(f"microscope tool registration skipped on attach: {e}")
         await self._start_hardware_monitors()
 
     async def detach_hardware(self):
         """Tear down live hardware wiring when the device layer goes away.
 
-        Stops the telemetry monitors. Registered microscope tools are left in
+        Stops the telemetry monitors. The microscope tools are left in
         the schema on purpose — they return clear "not connected" errors rather
         than vanishing (which would make the model hallucinate tool calls). The
         timelapse orchestrator is kept too; its client simply reads disconnected.
@@ -1917,92 +1911,3 @@ class MicroscopyAgent:
             (e.interval_seconds for e in active_embryos if e.interval_seconds is not None),
             default=120.0,
         )
-
-    # === Perception System Integration ===
-
-    async def check_blank_image(
-        self,
-        volume: np.ndarray,
-        embryo_id: str,
-    ) -> bool:
-        """Check if an image appears blank using Claude Vision."""
-        try:
-            volume = np.squeeze(volume)
-            max_proj = np.max(volume, axis=0) if volume.ndim == 3 else volume
-
-            if np.std(max_proj) < 1.0 or np.max(max_proj) < 10:
-                logger.warning(f"[BLANK_CHECK] {embryo_id}: Numerical check indicates blank image")
-                return True
-
-            import base64
-            import io
-
-            from PIL import Image
-
-            if max_proj.max() > 0:
-                normalized = (max_proj / max_proj.max() * 255).astype(np.uint8)
-            else:
-                return True
-
-            img = Image.fromarray(normalized)
-            buffer = io.BytesIO()
-            img.save(buffer, format="PNG")
-            b64_image = base64.b64encode(buffer.getvalue()).decode()
-
-            prompt = """\
-Look at this microscopy image. Is this a VALID microscopy image or a BLANK/CORRUPTED image?
-
-A BLANK or CORRUPTED image shows:
-- Mostly uniform gray/black with no structure
-- No visible biological features
-- Static noise only
-- Hardware artifacts (stripes, patterns) without actual sample
-
-A VALID image shows:
-- Visible biological structure (embryo, cells, etc.)
-- Even if the embryo is small or faint, there should be clear structure
-
-Respond with ONLY: VALID or BLANK"""
-
-            response = await asyncio.to_thread(
-                lambda: self.claude.messages.create(
-                    model=settings.models.fast,
-                    max_tokens=10,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": "image/png",
-                                        "data": b64_image,
-                                    },
-                                },
-                            ],
-                        }
-                    ],
-                )
-            )
-
-            block = cast(anthropic.types.TextBlock, response.content[0])
-            result = block.text.strip().upper()
-            is_blank = "BLANK" in result
-
-            if is_blank:
-                logger.warning(f"[BLANK_CHECK] {embryo_id}: Claude Vision detected blank image")
-
-            return is_blank
-
-        except (
-            anthropic.APIConnectionError,
-            anthropic.RateLimitError,
-            anthropic.APIStatusError,
-        ) as e:
-            logger.error(f"[BLANK_CHECK] Claude API error for {embryo_id}: {e}")
-            return False
-        except Exception as e:
-            logger.error(f"[BLANK_CHECK] Error checking {embryo_id}: {e}")
-            return False
