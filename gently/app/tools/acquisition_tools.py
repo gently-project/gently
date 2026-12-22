@@ -95,6 +95,7 @@ above/below the embryo. This is useful for segmentation without needing to recal
 Set to None to use calibrated range.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Acquire volume of embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample(
@@ -339,6 +340,7 @@ The piezo position is determined by priority:
 If embryo has no focus data for the requested galvo_position, consider running fine_focus first.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Take a lightsheet image of embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample(
@@ -369,9 +371,15 @@ async def capture_lightsheet(
             embryo = agent.experiment.get_embryo_by_any_name(embryo_id)
             if embryo and embryo.stage_position:
                 # Move stage to embryo's position
-                await client.move_to_position(
+                moved = await client.move_to_position(
                     x=embryo.stage_position["x"], y=embryo.stage_position["y"]
                 )
+                if isinstance(moved, dict) and moved.get("success") is False:
+                    # A volume taken where the stage stopped is of something else.
+                    return (
+                        f"Error: the stage did not reach {embryo_id}: "
+                        f"{moved.get('error') or 'no reason given'}. No volume was taken."
+                    )
 
         # Determine piezo position for best focus
         # Priority: explicit param > embryo focus history > hardware query
@@ -465,6 +473,7 @@ web viewer (live image strip) for everyone watching. Much more efficient than
 capturing one at a time.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Take lightsheet of all embryos", {}),
         ToolExample("Capture all embryos", {}),
@@ -502,7 +511,9 @@ async def batch_lightsheet(galvo_position: float = 0.0, context: dict | None = N
                 x = embryo.stage_position.get("x", 0)
                 y = embryo.stage_position.get("y", 0)
                 logger.info("Moving to %s at (%.1f, %.1f)...", embryo_id, x, y)
-                await client.move_to_position(x, y)
+                moved = await client.move_to_position(x, y)
+                if isinstance(moved, dict) and moved.get("success") is False:
+                    raise RuntimeError(f"the stage did not get there: {moved.get('error')}")
                 # Wait for stage to settle
                 await asyncio.sleep(0.5)
 

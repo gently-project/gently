@@ -34,7 +34,9 @@ from gently.core.imaging import (
     normalize_to_uint8,
     projection_three_view,
 )
+from gently.harness import calibration_gate
 from gently.harness.error_log import GlobalErrorLog
+from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
 from gently.harness.roles import DEFAULT_ROLE
 from gently.harness.state import EmbryoState
 from gently.organisms import get_organism
@@ -50,6 +52,7 @@ from .timelapse_models import (
     StopConditionType,
     TimelapseState,
     TimelapseStatus,
+    stop_endings,
 )
 
 if TYPE_CHECKING:
@@ -88,6 +91,15 @@ def reporter_pseudo_stage(intensity_level: str | None, has_hatched: bool) -> str
 # The most a laser line may stand at when a run begins and the plan gives it
 # no power of its own. GENTLY_UNPLANNED_LASER_MAX_PCT changes it.
 UNPLANNED_POWER_AT_MOST_PCT = float(os.environ.get("GENTLY_UNPLANNED_LASER_MAX_PCT", "10"))
+
+
+class RunRefused(RuntimeError):
+    """`start` would not start this run, and the message says why and what to do.
+
+    Raised, not returned: every caller of `start` (the Operate route, the
+    saved-tactic executor, the agent's tools) carries on after a returned
+    string as if a run were going, and a refused run must not read as one.
+    """
 
 
 class TimelapseOrchestrator:
@@ -174,7 +186,7 @@ class TimelapseOrchestrator:
         self._error_message: str | None = None
 
         # Round-based scheduling (global timing for all embryos)
-        self._base_interval_seconds: float = 30.0
+        self._base_interval_seconds: float = DEFAULT_CADENCE_S
         self._total_pause_duration: timedelta = timedelta(0)
         self._pause_start: datetime | None = None
 
@@ -281,13 +293,14 @@ class TimelapseOrchestrator:
         self,
         embryo_ids: list[str] | None = None,
         stop_condition: str = "manual",
-        base_interval_seconds: float = 30.0,
+        base_interval_seconds: float = DEFAULT_CADENCE_S,
         condition_value: Any = None,
         bf: "BfOverview | dict | None" = None,
         stop_conditions: dict[str, Any] | None = None,
         volumes: bool = True,
         laser_config: str | None = None,
         sides: list[str] | tuple[str, ...] | None = None,
+        allow_uncalibrated: bool = False,
     ) -> str:
         """
         Start timelapse in background
@@ -321,11 +334,22 @@ class TimelapseOrchestrator:
             The laser preset every volume of the run routes ("488 only",
             "488 and 561", ...). None leaves it to the volume plan's default.
             Per-line power is the embryo's (``laser_power_<nm>_pct``).
+        allow_uncalibrated : bool
+            Image embryos that carry no fit, on invented scan geometry. Off
+            unless someone says so: see ``gently.harness.calibration_gate``.
 
         Returns
         -------
         str
             Status message
+
+        Raises
+        ------
+        RunRefused
+            A volume run that names an embryo with no calibration, or that
+            would turn on a laser line left high by hand. Checked here, in
+            the one door every start goes through, so that no caller (a
+            route, a tool, a saved tactic) can start a run past them.
         """
         if self._status == TimelapseStatus.RUNNING:
             return (
@@ -352,12 +376,6 @@ class TimelapseOrchestrator:
                 bf=bf,
                 stop_conditions=stop_conditions,
             )
-        self._volumes = True
-        self._run_stop = None
-        self._laser_config = str(laser_config) if laser_config else None
-        self._sides = self._normalise_sides(sides)
-        self._no_b_said = set()
-
         # Get embryo list
         if not embryo_ids:
             embryo_ids = [e.id for e in self.experiment.embryos.values() if not e.should_skip]
@@ -369,6 +387,37 @@ class TimelapseOrchestrator:
         missing = [eid for eid in embryo_ids if eid not in self.experiment.embryos]
         if missing:
             return f"Embryos not found: {missing}"
+
+        # The two things a volume run is refused for, before anything of the
+        # run is set. They were checked by the Operate route alone, and the
+        # agent's tools started runs past both.
+        run_sides = self._normalise_sides(sides)
+        if not allow_uncalibrated:
+            unfitted = calibration_gate.uncalibrated(self.experiment.embryos, embryo_ids, run_sides)
+            if unfitted:
+                raise RunRefused(calibration_gate.refusal_detail(unfitted))
+        high = await self.left_high_by_hand(
+            str(laser_config) if laser_config else None,
+            [self.experiment.embryos[eid] for eid in embryo_ids],
+        )
+        if high:
+            raise RunRefused(high)
+        # Each embryo's own ending, read before anything of the run is set:
+        # one that cannot be read refuses the run like the default's.
+        override_conds = {
+            eid: self._parse_stop_condition(
+                str(spec.get("stop_condition") or "manual"), spec.get("condition_value")
+            )
+            if isinstance(spec, dict)
+            else self._parse_stop_condition(str(spec))
+            for eid, spec in (stop_conditions or {}).items()
+        }
+
+        self._volumes = True
+        self._run_stop = None
+        self._laser_config = str(laser_config) if laser_config else None
+        self._sides = run_sides
+        self._no_b_said = set()
 
         # Initialize timelapse runtime state on EmbryoState references.
         # No separate state object — orchestrator and agent share the same
@@ -409,17 +458,12 @@ class TimelapseOrchestrator:
         # gets its own. Unknown ids are reported, not silently dropped: a stop
         # rule that never attached is an experiment that never ends.
         unknown_overrides = []
-        for eid, spec in (stop_conditions or {}).items():
+        for eid, cond in override_conds.items():
             estate = self._embryo_states.get(eid)
             if estate is None:
                 unknown_overrides.append(eid)
                 continue
-            if isinstance(spec, dict):
-                estate.stop_condition = self._parse_stop_condition(
-                    str(spec.get("stop_condition") or "manual"), spec.get("condition_value")
-                )
-            else:
-                estate.stop_condition = self._parse_stop_condition(str(spec))
+            estate.stop_condition = cond
         if unknown_overrides:
             logger.warning(
                 "Stop-condition overrides for embryos not in this run ignored: %s",
@@ -700,7 +744,11 @@ class TimelapseOrchestrator:
         return cal
 
     def _parse_stop_condition(self, condition: str, value: Any = None) -> StopCondition:
-        """Parse stop condition string into StopCondition object"""
+        """Parse stop condition string into StopCondition object.
+
+        Raises ``RunRefused`` for one it cannot read. Only what someone is
+        asking for now comes through here; a checkpoint's endings are rebuilt
+        from their own record (``_apply_runtime_state``), which never refuses a resume."""
         condition = condition.lower().strip()
 
         # Handle legacy keyword forms
@@ -720,9 +768,13 @@ class TimelapseOrchestrator:
 
         try:
             return StopCondition.parse(condition)
-        except ValueError:
-            logger.warning(f"Unknown stop condition '{condition}', using manual")
-            return StopCondition.manual()
+        except ValueError as exc:
+            # This used to become "manual": a run planned to end "at pretzel"
+            # ran until someone stopped it, under a sentence that still said
+            # it would end by itself.
+            raise RunRefused(
+                f"A run cannot end on '{condition}'. The endings there are: {stop_endings()}."
+            ) from exc
 
     def _get_round_scheduled_time(self, round_num: int) -> datetime:
         """
@@ -903,7 +955,7 @@ class TimelapseOrchestrator:
 
     def _bf_every_seconds(self) -> float:
         every = self._bf.every_seconds if self._bf else None
-        return float(every) if every else float(self._base_interval_seconds or 120.0)
+        return float(every) if every else float(self._base_interval_seconds or DEFAULT_CADENCE_S)
 
     def _bf_due(self) -> bool:
         return bool(
@@ -2153,7 +2205,10 @@ class TimelapseOrchestrator:
 
         # Determine stop condition - default to matching other embryos or manual
         if stop_condition:
-            stop_cond = self._parse_stop_condition(stop_condition, condition_value)
+            try:
+                stop_cond = self._parse_stop_condition(stop_condition, condition_value)
+            except RunRefused as exc:
+                return f"Embryo '{embryo_id}' not added. {exc}"
         else:
             # Use the same stop condition as existing embryos
             existing_states = list(self._embryo_states.values())
@@ -2325,7 +2380,10 @@ class TimelapseOrchestrator:
         changes = []
 
         if stop_condition is not None:
-            new_cond = self._parse_stop_condition(stop_condition, condition_value)
+            try:
+                new_cond = self._parse_stop_condition(stop_condition, condition_value)
+            except RunRefused as exc:
+                return f"No change to {embryo_id}. {exc}"
             estate.stop_condition = new_cond
             changes.append(f"stop condition: {stop_condition}")
 
@@ -3166,6 +3224,9 @@ class TimelapseOrchestrator:
                     try:
                         return StopCondition.parse(spec)
                     except Exception:
+                        # A resume is never refused for an old value: the
+                        # embryo comes back with no ending, as it always has.
+                        logger.warning("Checkpointed stop condition %r cannot be read", spec)
                         return None
                 return None
 
@@ -3776,12 +3837,15 @@ class TimelapseOrchestrator:
         backward compatibility we keep the original Perceiver code path
         live for ``role=calibration``.
         """
-        from gently.app.detectors import get_detector
+        from gently_perception.detectors import get_detector
 
         detector = get_detector(
             detector_name,
             claude_client=self.claude_client,
             perceiver=self.perceiver,
+            fast_model=settings.models.fast,
+            perceiver_model=settings.models.perception,
+            classifier_model=settings.models.main,
         )
         if detector is None:
             logger.warning(

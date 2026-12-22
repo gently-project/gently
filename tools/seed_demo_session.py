@@ -32,6 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from gently.app.filing import file_session_under  # noqa: E402
 from gently.core.file_store import FileStore  # noqa: E402
 from gently.harness.memory.file_store import FileContextStore  # noqa: E402
 from gently.harness.memory.notebook import Author, Note, NoteKind, NoteStatus  # noqa: E402
@@ -207,7 +208,7 @@ CAMPAIGN = (
 )
 
 
-def seed_context(root: Path, session_id: str) -> None:
+def seed_context(root: Path, session_id: str, store: FileStore | None = None) -> None:
     """Notebook notes and a campaign, so those windows have something to show."""
     try:
         cs = FileContextStore(root / "agent")
@@ -234,8 +235,10 @@ def seed_context(root: Path, session_id: str) -> None:
         print(f"  notebook: {len(NOTES)} notes")
 
     desc, shorthand, summary = CAMPAIGN
-    cs.create_campaign(description=desc, shorthand=shorthand, summary=summary)
-    print("  campaign: 1")
+    cid = cs.create_campaign(description=desc, shorthand=shorthand, summary=summary)
+    # Filed, so the project has a session to show.
+    file_session_under(store or FileStore(root), cs, session_id, cid, by="seed")
+    print("  campaign: 1, with the session filed under it")
 
 
 # The ImageStore is IN-MEMORY — the viz server's runtime cache, not the file
@@ -333,7 +336,7 @@ def main() -> int:
         seed_val=args.seed,
         frame=(args.frame[0], args.frame[1]),
     )
-    seed_context(root, sid)
+    seed_context(root, sid, store)
     if not args.no_calibration:
         seed_calibration(
             args.url,

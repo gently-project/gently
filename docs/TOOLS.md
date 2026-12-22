@@ -19,7 +19,6 @@ Source: `gently/agent/tools/` (run mode) and `gently/agent/plan_mode/tools/` (pl
 
 | Tool | Description |
 |------|-------------|
-| `analyze_volume` | Analyze embryo volume using Claude Vision API |
 | `get_detection_summary` | Get summary of all detections across all embryos |
 
 ### Calibration (`calibration_tools.py`)
@@ -96,7 +95,6 @@ Source: `gently/agent/tools/` (run mode) and `gently/agent/plan_mode/tools/` (pl
 
 | Tool | Description |
 |------|-------------|
-| `assess_image_quality` | Assess image quality metrics (focus, brightness, noise) and suggest adjustments |
 | `get_session_stats` | Get statistics for the current session (interactions, corrections, tool usage) |
 | `compare_embryo_development` | Compare developmental progress across multiple embryos |
 | `analyze_corrections` | Analyze user corrections from interaction logs to identify patterns |
@@ -116,7 +114,6 @@ Source: `gently/agent/tools/` (run mode) and `gently/agent/plan_mode/tools/` (pl
 
 | Tool | Description |
 |------|-------------|
-| `generate_bluesky_plan` | Generate a Bluesky acquisition plan from a scientific goal |
 | `start_adaptive_timelapse` | Start an adaptive timelapse that runs in the background |
 | `start_brightfield_timelapse` | Start a brightfield-only timelapse: bottom-camera frames of the field, no SPIM volumes |
 | `get_timelapse_status` | Get current status of the running timelapse including per-embryo progress |
@@ -129,7 +126,6 @@ Source: `gently/agent/tools/` (run mode) and `gently/agent/plan_mode/tools/` (pl
 | `add_stop_condition` | Add an additional stop condition to a running timelapse (OR logic) |
 | `add_interval_speedup_rule` | Add rule to speed up imaging when a developmental stage is reached |
 | `enable_pre_hatching_speedup` | Enable automatic speedup when embryos approach hatching |
-| `classify_embryo_stage` | Use Claude Vision to classify the current developmental stage |
 | `get_stage_history` | Get the developmental stage progression history for an embryo |
 | `predict_hatching` | Predict time-to-hatching with confidence intervals based on stage |
 

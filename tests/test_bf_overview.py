@@ -100,7 +100,9 @@ def _experiment(calibrated=True):
     ex = ExperimentState()
     for eid, pos in POSITIONS.items():
         ex.add_embryo(
-            eid, position=dict(pos), calibration={"galvo_center": 0.0} if calibrated else None
+            eid,
+            position=dict(pos),
+            calibration={"galvo_center": 0.0, "slope_um_per_deg": 50.0} if calibrated else None,
         )
     return ex
 

@@ -14,7 +14,9 @@ start route keeps with the session as ``acquisition.yaml``, and
                                position | positions, exposure_ms,
                                light: led | room | none, led_intensity_pct} or None
     stop_condition             the orchestrator's spec string: manual | timepoints:N |
-                               duration:Nh | hatching | comma | all_test_hatched | stages(x)
+                               duration:Nh | hatching | comma | all_test_hatched.
+                               A stage with no stop of its own is written stages(x),
+                               which the run refuses (no such ending exists yet)
     condition_value, monitoring_mode, stop_conditions
 
 The older flat fields of ``ImagingSpec`` (interval_s, laser_wavelength_nm, a
@@ -43,6 +45,9 @@ STRUCTURE_KEYS = (
     "monitoring_mode",
     "stop_conditions",
 )
+# The cadence of a run nobody gave one: what the Operate pane's interval box
+# opens on. Every path that starts or reads back a run falls back to this.
+DEFAULT_CADENCE_S = 30.0
 PANE_STOPS = ("manual", "timepoints", "duration", "hatching", "comma", "all_test_hatched")
 STAGE_WORDS = (
     "early",
@@ -110,12 +115,13 @@ def acquisition_from_legacy(spec: Mapping[str, Any] | None) -> dict[str, Any]:
 def structure_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     """What the start route was sent, as the structure the session keeps."""
     volumes = payload.get("volumes") is not False
-    interval = payload.get("interval_seconds", payload.get("cadence_s", 30))
+    interval = payload.get("interval_seconds", payload.get("cadence_s", DEFAULT_CADENCE_S))
     try:
         interval = float(interval)
     except (TypeError, ValueError):
-        interval = 30.0
+        interval = DEFAULT_CADENCE_S
     powers = payload.get("laser_powers") or {}
+    sides = payload.get("sides")
     out: dict[str, Any] = {
         "cadence_s": interval,
         "interval": interval,
@@ -130,9 +136,22 @@ def structure_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         else None,
         "bf": payload.get("bf") if isinstance(payload.get("bf"), dict) else None,
         "volumes": volumes,
+        "sides": [str(x) for x in sides] if volumes and isinstance(sides, list) and sides else None,
         "stop_conditions": payload.get("stop_conditions") or None,
     }
     return out
+
+
+def merge_acquisition(parent: Mapping[str, Any] | None, child: Mapping[str, Any] | None) -> dict:
+    """A child item's acquisition laid over the one it inherits, key by key:
+    it changes what it says and keeps the rest."""
+    given = {k: v for k, v in (child or {}).items() if v is not None}
+    merged = {**(parent or {}), **given}
+    # One cadence under two names: the child's, whichever name it used.
+    for said, other in (("cadence_s", "interval"), ("interval", "cadence_s")):
+        if said in given and other not in given:
+            merged[other] = given[said]
+    return merged
 
 
 def effective_acquisition(spec: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -189,7 +208,7 @@ def describe_acquisition(acq: Mapping[str, Any] | None, n_embryos: int | None = 
     browser's `AcquisitionPlan.describe` is the same sentence with the roster."""
     if not acq:
         return ""
-    every = _interval_words(acq.get("cadence_s") or acq.get("interval") or 30)
+    every = _interval_words(acq.get("cadence_s") or acq.get("interval") or DEFAULT_CADENCE_S)
     bf = acq.get("bf") if isinstance(acq.get("bf"), Mapping) else None
     light = (bf or {}).get("light") or "led"
     lit = {
@@ -224,7 +243,7 @@ def describe_acquisition(acq: Mapping[str, Any] | None, n_embryos: int | None = 
     )
     s = f"Every {every}: SPIM volumes ({' · '.join(bits)}) of {who}"
     if bf and bf.get("enabled"):
-        cadence = acq.get("cadence_s") or acq.get("interval") or 30
+        cadence = acq.get("cadence_s") or acq.get("interval") or DEFAULT_CADENCE_S
         rounds = max(1, int(round((bf.get("every_seconds") or cadence) / cadence)))
         every_rounds = "per round" if rounds == 1 else f"every {rounds} rounds"
         s += f" + one brightfield overview {every_rounds}, {lit}"

@@ -726,6 +726,7 @@ extent, piezo-only scans at three galvo positions, a line through every point. S
 rather than minutes, and a real R\u00b2. ``"legacy"`` (default) is the sweep described above.""",
     category=ToolCategory.CALIBRATION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Calibrate embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample("Hardware-timed scan calibration", {"embryo_id": "embryo_1", "method": "scan"}),
@@ -1213,6 +1214,7 @@ Each is then imaged with the standard scan (49\u00b5m, 1\u00b5m between slices a
 z_buffer_um only matters when it asks for more than that.""",
     category=ToolCategory.CALIBRATION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Calibrate all embryos", {}),
         ToolExample("Quick calibration without edge detection", {"skip_edge_detection": True}),
@@ -1553,6 +1555,7 @@ Pass ``target_embryo_ids=None`` (or omit it) to apply to ALL other embryos in th
 experiment that are not skipped.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample(
             "Auto-pick the best calibration and apply it",

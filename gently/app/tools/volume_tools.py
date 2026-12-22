@@ -23,6 +23,7 @@ check sample positioning. This is the widefield/brightfield camera looking up at
 Image is automatically saved to camera_captures/ folder.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Show me the current view", {}),
         ToolExample("What does the sample look like?", {}),

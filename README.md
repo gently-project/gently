@@ -92,7 +92,7 @@ installed as an **editable sibling clone**, so clone both repos side by side:
 
 ```bash
 git clone git@github.com:gently-project/gently.git
-git clone git@github.com:gently-project/gently-perception.git
+git clone -b development git@github.com:gently-project/gently-perception.git
 
 # Layout:
 #   <parent>/

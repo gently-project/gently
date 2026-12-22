@@ -25,6 +25,8 @@ from typing import (
     get_type_hints,
 )
 
+from gently.harness import run_gate
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,6 +88,8 @@ class ToolDefinition:
     # Assumed to change something (the instrument, the run, the plan, a file)
     # unless it declares that it only reads. A subagent is given only readers.
     mutates: bool = True
+    # Moves or fires something a run in progress is using: refused while one is going.
+    takes_instrument: bool = False
     is_async: bool = False
     tags: list[str] = field(default_factory=list)
     examples: list[ToolExample] = field(default_factory=list)
@@ -302,6 +306,7 @@ class ToolRegistry:
         description: str | None = None,
         category: ToolCategory = ToolCategory.UTILITY,
         requires_microscope: bool = False,
+        takes_instrument: bool = False,
         tags: list[str] | None = None,
         mutates: bool = True,
         parameters: list[ToolParameter] | None = None,
@@ -335,6 +340,8 @@ class ToolRegistry:
             Whether tool requires microscope connection
         mutates : bool
             False for a tool that only reads. True is the default.
+        takes_instrument : bool
+            Whether the tool moves or fires hardware a run in progress is using
         tags : list of str, optional
             Additional tags for filtering
         parameters : list of ToolParameter, optional
@@ -359,6 +366,7 @@ class ToolRegistry:
                 category=category,
                 requires_microscope=requires_microscope,
                 mutates=mutates,
+                takes_instrument=takes_instrument,
                 is_async=asyncio.iscoroutinefunction(func),
                 tags=tags or [],
                 examples=examples or [],
@@ -511,6 +519,14 @@ class ToolRegistry:
             if client is None:
                 return "Error: Not connected to microscope server. Start the server and reconnect."
 
+        # While a run is going the instrument is its own. The operator may take
+        # it (the page asks first, and a route says by="operator"); the agent
+        # may not.
+        by_operator = isinstance(exec_context, dict) and exec_context.get("by") == "operator"
+        if tool.takes_instrument and not by_operator and run_gate.run_is_going(_agent):
+            logger.info("Refused '%s': a run is going", tool_name)
+            return run_gate.refusal(tool_name)
+
         start_time = time.time()
 
         try:
@@ -575,6 +591,7 @@ def tool(
     description: str | None = None,
     category: ToolCategory = ToolCategory.UTILITY,
     requires_microscope: bool = False,
+    takes_instrument: bool = False,
     tags: list[str] | None = None,
     mutates: bool = True,
     examples: list[ToolExample] | None = None,
@@ -600,6 +617,7 @@ def tool(
         description=description,
         category=category,
         requires_microscope=requires_microscope,
+        takes_instrument=takes_instrument,
         tags=tags,
         mutates=mutates,
         examples=examples,

@@ -658,7 +658,7 @@ SETTINGS: list[Setting] = [
     Setting(
         key="assistant.model.fast",
         label="Quick checks",
-        help="The verifier, the blank-image check, the context summary and a session's name.",
+        help="The blank-image and hatching checks, the context summary and a session's name.",
         category="assistant",
         group="Models",
         type="text",
@@ -668,7 +668,7 @@ SETTINGS: list[Setting] = [
         source="models.fast",
         choices=_MODELS,
         pattern=_MODEL_ID,
-        readers=(("gently/harness/detection/verifier.py", "settings.models.fast"),),
+        readers=(("gently/app/orchestration/timelapse.py", "settings.models.fast"),),
     ),
     Setting(
         key="assistant.model.medium",

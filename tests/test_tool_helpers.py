@@ -10,7 +10,6 @@ from gently.harness.tools.helpers import (
     get_timestamp_string,
     require_agent,
     require_databroker,
-    require_developmental_tracker,
     require_interaction_logger,
     require_microscope,
     require_timelapse_orchestrator,
@@ -70,21 +69,6 @@ class TestRequireInteractionLogger:
         result, err = require_interaction_logger(agent)
         assert result is None
         assert err is not None
-
-
-class TestRequireDevelopmentalTracker:
-    def test_returns_tracker_when_present(self):
-        agent = MagicMock()
-        agent.developmental_tracker = MagicMock()
-        result, err = require_developmental_tracker(agent)
-        assert result is agent.developmental_tracker
-        assert err is None
-
-    def test_returns_error_when_none(self):
-        agent = MagicMock()
-        agent.developmental_tracker = None
-        _, err = require_developmental_tracker(agent)
-        assert "classify_embryo_stage" in err
 
 
 class TestRequireTimelapseOrchestrator:
