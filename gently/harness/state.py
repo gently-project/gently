@@ -794,6 +794,13 @@ class EmbryoState:
         else:
             status_parts.append("active")
 
+        # Without this the agent guesses, and has told operators that
+        # calibrated embryos were not.
+        from gently.harness import calibration_gate
+
+        fitted = calibration_gate.is_calibrated(self)
+        status_parts.append("calibrated" if fitted else "not calibrated")
+
         # Current params
         status_parts.append(f"interval={self.interval_seconds}s")
         status_parts.append(f"slices={self.num_slices}")

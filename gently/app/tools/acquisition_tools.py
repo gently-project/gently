@@ -369,9 +369,15 @@ async def capture_lightsheet(
             embryo = agent.experiment.get_embryo_by_any_name(embryo_id)
             if embryo and embryo.stage_position:
                 # Move stage to embryo's position
-                await client.move_to_position(
+                moved = await client.move_to_position(
                     x=embryo.stage_position["x"], y=embryo.stage_position["y"]
                 )
+                if isinstance(moved, dict) and moved.get("success") is False:
+                    # A volume taken where the stage stopped is of something else.
+                    return (
+                        f"Error: the stage did not reach {embryo_id}: "
+                        f"{moved.get('error') or 'no reason given'}. No volume was taken."
+                    )
 
         # Determine piezo position for best focus
         # Priority: explicit param > embryo focus history > hardware query
@@ -502,7 +508,9 @@ async def batch_lightsheet(galvo_position: float = 0.0, context: dict | None = N
                 x = embryo.stage_position.get("x", 0)
                 y = embryo.stage_position.get("y", 0)
                 logger.info("Moving to %s at (%.1f, %.1f)...", embryo_id, x, y)
-                await client.move_to_position(x, y)
+                moved = await client.move_to_position(x, y)
+                if isinstance(moved, dict) and moved.get("success") is False:
+                    raise RuntimeError(f"the stage did not get there: {moved.get('error')}")
                 # Wait for stage to settle
                 await asyncio.sleep(0.5)
 
