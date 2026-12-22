@@ -227,6 +227,9 @@ class MicroscopyAgent:
         )
         self._wake_choice_factory = None
         self._wake_choice_discard = None
+        # The wake turn in flight, so Stop can end it (stop_wake_turn).
+        self._wake_task: asyncio.Task | None = None
+        self._wake_stopped_by: str | None = None
 
         # Interaction logger for structured logging (research data collection)
         self.interaction_logger: InteractionLogger | None = None
@@ -1351,42 +1354,67 @@ class MicroscopyAgent:
                 logger.debug("on_message_callback failed for wake chunk", exc_info=True)
 
         await _emit({"type": "autonomous_start", "trigger": trigger or ""})
-        text_parts = []
-        agen = self.handle_message_stream(wake_note, autonomous=True)
-        sent_value = None
-        try:
-            while True:
-                try:
-                    if sent_value is None:
-                        chunk = await agen.__anext__()
-                    else:
-                        chunk = await agen.asend(sent_value)
-                        sent_value = None
-                except StopAsyncIteration:
-                    break
-                ctype = chunk.get("type") if isinstance(chunk, dict) else None
-                if ctype == "text":
-                    text_parts.append(chunk.get("text", ""))
-                if ctype == "choice_request":
-                    # Resolve via the operator (ASK) or auto-cancel (AUTO).
-                    sent_value = await self._resolve_wake_choice(chunk, _emit, interactive)
-                    continue  # don't re-emit the raw choice_request
-                await _emit(chunk)
-        except Exception:
-            logger.exception("run_wake_turn error")
-        finally:
+        text_parts: list[str] = []
+
+        async def _drive():
+            agen = self.handle_message_stream(wake_note, autonomous=True)
+            sent_value = None
             try:
-                # If the lock was acquired, closing the generator triggers
-                # handle_message_stream's finally, resetting _autonomous_active
-                # and releasing the turn-lock.
-                await agen.aclose()
+                while True:
+                    try:
+                        if sent_value is None:
+                            chunk = await agen.__anext__()
+                        else:
+                            chunk = await agen.asend(sent_value)
+                            sent_value = None
+                    except StopAsyncIteration:
+                        break
+                    ctype = chunk.get("type") if isinstance(chunk, dict) else None
+                    if ctype == "text":
+                        text_parts.append(chunk.get("text", ""))
+                    if ctype == "choice_request":
+                        # Resolve via the operator (ASK) or auto-cancel (AUTO).
+                        sent_value = await self._resolve_wake_choice(chunk, _emit, interactive)
+                        continue  # don't re-emit the raw choice_request
+                    await _emit(chunk)
             except Exception:
-                pass
-            await _emit({"type": "stream_end"})
+                logger.exception("run_wake_turn error")
+            finally:
+                try:
+                    # If the lock was acquired, closing the generator triggers
+                    # handle_message_stream's finally, resetting _autonomous_active
+                    # and releasing the turn-lock.
+                    await agen.aclose()
+                except Exception:
+                    pass
+
+        # A task of its own, so Stop cancels the turn and not the wake-router.
+        self._wake_stopped_by = None
+        self._wake_task = asyncio.ensure_future(_drive())
+        end: dict[str, Any] = {"type": "stream_end"}
+        try:
+            await self._wake_task
+        except asyncio.CancelledError:
+            if self._wake_stopped_by is None:
+                raise  # the router itself is going down
+            end["stopped_by"] = self._wake_stopped_by
+            logger.info("Wake turn stopped by %s", self._wake_stopped_by)
+        finally:
+            self._wake_task = None
+            await _emit(end)
         summary = "".join(text_parts).strip()
         if summary:
             logger.info("Autonomous wake turn result: %s", summary[:500])
         return summary
+
+    def stop_wake_turn(self, by: str = "") -> bool:
+        """Stop the wake turn in flight. False when there is none."""
+        task = self._wake_task
+        if task is None or task.done():
+            return False
+        self._wake_stopped_by = by or "the operator"
+        task.cancel()
+        return True
 
     async def _resolve_wake_choice(self, chunk, emit, interactive):
         """Resolve a choice_request raised during a wake turn.
@@ -1418,9 +1446,22 @@ class MicroscopyAgent:
         except asyncio.TimeoutError:
             logger.info("Wake ASK timed out (%.0fs) -> skip", ASK_TIMEOUT_SEC)
             selected = "skip"
+            # Say so: the card would otherwise sit there, answerable and ignored.
+            await emit(
+                {
+                    "type": "choice_timeout",
+                    "request_id": request_id,
+                    "text": (
+                        f"No answer in {ASK_TIMEOUT_SEC / 60:.0f} min, so Gently skipped: "
+                        f"{choice_data.get('question') or 'its proposal'}"
+                    ),
+                }
+            )
         except asyncio.CancelledError:
             # The picker future was cancelled (e.g. the operator disconnected) —
             # treat as a cancelled proposal so the turn finishes cleanly.
+            if self._wake_stopped_by is not None:
+                raise  # Stop, not a lost operator: the whole turn ends
             logger.info("Wake ASK future cancelled -> cancelled")
             selected = "cancelled"
         except Exception:

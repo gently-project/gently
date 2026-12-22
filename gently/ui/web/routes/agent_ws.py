@@ -52,6 +52,13 @@ def create_router(server) -> APIRouter:
     _history: list = []
     _history_state = {"sid": None, "path": None, "agent_buf": None, "autonomous": False}
 
+    # ── The turn in flight ────────────────────────────────────
+    # The router's, not a connection's: a reload does not end the turn, any
+    # tab can stop it, and a page that connects part-way is told where it is.
+    _turn: dict = {"task": None}  # the user turn's task (a wake turn is the agent's)
+    _live: dict = {"busy": None, "tools": []}  # 'user' | 'wake' | None; tools running
+    _pending_choices: dict[str, dict] = {}  # request_id -> the turn's unanswered question
+
     async def _broadcast_control_status():
         """Tell every connected agent client who currently holds control."""
         holder = _control["holder"]
@@ -81,6 +88,12 @@ def create_router(server) -> APIRouter:
         if sid == _history_state["sid"]:
             return  # already loaded for this session
         # Session changed (or first load): reset and reload from disk.
+        # A turn still talking belongs to the session that was left; before
+        # the turn outlived its page, the reload onto the new session ended it.
+        if _turn["task"] and not _turn["task"].done():
+            _turn["task"].cancel()
+        _live["busy"], _live["tools"] = None, []
+        _pending_choices.clear()
         _history.clear()
         _history_state["sid"] = sid
         _history_state["path"] = None
@@ -155,6 +168,12 @@ def create_router(server) -> APIRouter:
     def _record_display(msg):
         """Fold a streamed chunk into the persistent display history."""
         t = msg.get("type")
+        if t == "stream_start":
+            _live["busy"] = "user"
+        elif t == "tool_start":
+            _live["tools"].append({"name": msg.get("tool_name"), "label": msg.get("tool_label")})
+        elif t == "choice_request":
+            _pending_choices[msg.get("request_id", "")] = msg
         if t == "user_message":
             _flush_agent_buf()
             _history_state["autonomous"] = False
@@ -171,10 +190,15 @@ def create_router(server) -> APIRouter:
             # and mark following text as autonomous until stream_end.
             _flush_agent_buf()
             _history_state["autonomous"] = True
+            _live["busy"] = "wake"
             _record({"role": "autonomous_start", "trigger": msg.get("trigger", "")})
         elif t == "text":
             _history_state["agent_buf"] = (_history_state["agent_buf"] or "") + msg.get("text", "")
         elif t == "tool_call":
+            for running in _live["tools"]:
+                if running["name"] == msg.get("tool_name"):
+                    _live["tools"].remove(running)
+                    break
             _flush_agent_buf()
             _record(
                 {
@@ -184,9 +208,23 @@ def create_router(server) -> APIRouter:
                     "summary": msg.get("result_summary"),
                 }
             )
-        elif t == "stream_end":
+        elif t in ("stream_end", "error"):
             _flush_agent_buf()
             _history_state["autonomous"] = False
+            _live["busy"] = None
+            _live["tools"] = []
+            _pending_choices.clear()
+            if msg.get("stopped_by"):
+                _record(
+                    {
+                        "role": "system",
+                        "level": "warning",
+                        "text": f"Stopped by {msg['stopped_by']}",
+                    }
+                )
+        elif t == "choice_timeout":
+            _pending_choices.pop(msg.get("request_id", ""), None)
+            _record({"role": "system", "level": "warning", "text": msg.get("text", "")})
 
     async def _broadcast(msg):
         """Record to history + send a display message to ALL clients."""
@@ -260,17 +298,12 @@ def create_router(server) -> APIRouter:
             elif msg_type == "choice_response":
                 request_id = data.get("request_id", "")
                 selected = data.get("selected", "")
-                future = _choice_futures.pop(request_id, None)
-                if future and not future.done():
-                    future.set_result(selected)
-
-            elif msg_type == "command":
-                # Forward commands even during wizard (e.g. /reset-context)
-                command = data.get("command", "").strip()
-                if command and bridge is not None:
-                    await bridge.handle_command(command, send_fn)
-                    # /reset-context kills the wizard — context is gone
-                    if command.strip().lower() == "/reset-context":
+                if bridge is not None and await bridge.handle_choice_response(
+                    request_id, selected, send_fn
+                ):
+                    # A confirmed /reset-context re-creates the wizard, and
+                    # kills this one — its context is gone.
+                    if bridge._wizard is not wizard:
                         wizard_task.cancel()
                         await send_fn(
                             {
@@ -285,6 +318,16 @@ def create_router(server) -> APIRouter:
                             }
                         )
                         return wizard_task
+                    continue
+                future = _choice_futures.pop(request_id, None)
+                if future and not future.done():
+                    future.set_result(selected)
+
+            elif msg_type == "command":
+                # Forward commands even during wizard (e.g. /reset-context)
+                command = data.get("command", "").strip()
+                if command and bridge is not None:
+                    await bridge.handle_command(command, send_fn)
 
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -361,12 +404,12 @@ def create_router(server) -> APIRouter:
             "type": "connected",
             **meta,
             "you_id": client_id,
+            # May this page take the wheel? Then it may also stop a turn.
+            "can_control": can_control,
             "timestamp": datetime.now().isoformat(),
         }
         await websocket.send_json(_connected_msg)
 
-        # Active streaming task (so we can cancel on disconnect)
-        active_task: asyncio.Task | None = None
         wizard_task = None
         bootstrap_task: asyncio.Task | None = None
 
@@ -453,6 +496,24 @@ def create_router(server) -> APIRouter:
                 await websocket.send_json({"type": "history", "items": list(_history)})
             except Exception:
                 pass
+
+        # Where the agent is: a page that loads part-way through a turn joins
+        # it, with the reply so far, the tools running and any open question.
+        try:
+            await websocket.send_json(
+                {
+                    "type": "turn_state",
+                    "busy": _live["busy"],
+                    "text": _history_state["agent_buf"] or "",
+                    "tools": list(_live["tools"]),
+                }
+            )
+            for rid, pending in list(_pending_choices.items()):
+                fut = _choice_futures.get(rid)
+                if fut is not None and not fut.done():
+                    await websocket.send_json(pending)
+        except Exception:
+            pass
 
         try:
             # ── Wizard phase ──────────────────────────────────────
@@ -612,7 +673,11 @@ def create_router(server) -> APIRouter:
                 # Only the holder may drive the agent. Observers are told
                 # to take control rather than silently corrupting the
                 # single shared conversation.
-                if msg_type in ("chat", "command", "cancel") and client_id != _control["holder"]:
+                # Stop is not driving: whoever may take the wheel may stop the
+                # turn without taking it first.
+                if (msg_type in ("chat", "command") and client_id != _control["holder"]) or (
+                    msg_type == "cancel" and not can_control
+                ):
                     holder_label = _client_labels.get(_control["holder"] or "") or "another client"
                     await send_fn(
                         {
@@ -631,8 +696,9 @@ def create_router(server) -> APIRouter:
                         continue
 
                     # Cancel any previous stream
-                    if active_task and not active_task.done():
-                        active_task.cancel()
+                    prev_task = _turn["task"]
+                    if prev_task and not prev_task.done():
+                        prev_task.cancel()
 
                     # Echo the user's message to ALL clients (so observers see
                     # what was asked), then stream the reply to everyone. author
@@ -646,7 +712,7 @@ def create_router(server) -> APIRouter:
                             "author_id": client_id,
                         }
                     )
-                    active_task = asyncio.create_task(
+                    _turn["task"] = asyncio.create_task(
                         bridge.stream_response(text, _broadcast, choice_future_factory)
                     )
 
@@ -662,17 +728,24 @@ def create_router(server) -> APIRouter:
                         pass  # bridge handled it
                     else:
                         future = _choice_futures.pop(request_id, None)
+                        _pending_choices.pop(request_id, None)
                         if future and not future.done():
                             future.set_result(selected)
 
                 elif msg_type == "cancel":
-                    if active_task and not active_task.done():
-                        active_task.cancel()
-                        active_task = None
+                    # The turn in flight, whichever tab started it. A wake turn
+                    # is the agent's own task and sends its own stream_end.
+                    turn_task = _turn["task"]
+                    if turn_task and not turn_task.done():
+                        turn_task.cancel()
+                        _turn["task"] = None
                         # A cancelled stream emits no stream_end of its own, so
                         # tell every client the turn is over — otherwise their
                         # "Working…" indicator spins forever after Stop.
-                        await _broadcast({"type": "stream_end"})
+                        await _broadcast({"type": "stream_end", "stopped_by": client_label})
+                    elif not bridge.stop_wake_turn(client_label):
+                        # Nothing was running: the page asking is out of step.
+                        await send_fn({"type": "stream_end"})
 
                 elif msg_type == "command":
                     command = data.get("command", "").strip()
@@ -765,17 +838,8 @@ def create_router(server) -> APIRouter:
                     pass
             if wizard_task and not wizard_task.done():
                 wizard_task.cancel()
-            if active_task and not active_task.done():
-                active_task.cancel()
-                # This connection was mid-stream — persist whatever the agent
-                # generated so far, otherwise a reload loses the in-progress
-                # reply (it's only committed on stream_end). Guarded to the
-                # owning connection so an observer's disconnect can't split a
-                # still-streaming reply into two history entries.
-                try:
-                    _flush_agent_buf()
-                except Exception:
-                    logger.debug("Could not flush agent buffer on disconnect", exc_info=True)
+            # The turn in flight is not this connection's to end: it runs on,
+            # and the page that comes back is sent a turn_state to rejoin it.
             if bootstrap_task is not None and not bootstrap_task.done():
                 bootstrap_task.cancel()
             # Release control arbitration for this client; hand the wheel
@@ -791,11 +855,12 @@ def create_router(server) -> APIRouter:
                     pass
             # Clean up pending futures only when the last client leaves —
             # otherwise we'd cancel another connected client's pending choices.
+            # A running turn's question stays open for whoever connects next.
             if not _clients:
-                for future in _choice_futures.values():
+                for rid in [r for r in _choice_futures if r not in _pending_choices]:
+                    future = _choice_futures.pop(rid)
                     if not future.done():
                         future.cancel()
-                _choice_futures.clear()
 
     return router
 
