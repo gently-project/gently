@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, cast
 
 import anthropic
-from anthropic.types import Message, TextBlock
+from anthropic.types import Message
 
 from gently.settings import settings
 
@@ -165,11 +165,12 @@ class DetectionQueue:
             response = await asyncio.to_thread(
                 cast("Callable[..., Message]", self.claude.messages.create),
                 model=self.model,
-                max_tokens=1024,
+                max_tokens=4000,
+                output_config={"effort": "medium"},
                 messages=[{"role": "user", "content": content}],
             )
 
-            response_text = cast("TextBlock", response.content[0]).text
+            response_text = "".join(getattr(b, "text", "") for b in response.content)
             api_duration = (datetime.now() - start_time).total_seconds()
 
             # Parse response

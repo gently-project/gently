@@ -122,7 +122,8 @@ def _ask_model_for_a_name(client, summary: dict) -> tuple[str, str] | None:
 
     response = client.with_options(timeout=20.0).messages.create(
         model=settings.models.fast,
-        max_tokens=200,
+        max_tokens=1500,
+        output_config={"effort": "low"},
         system=(
             "You name light-sheet microscopy sessions for the biologist who ran them. "
             'Reply with JSON only, no prose: {"name": ..., "description": ...}. '

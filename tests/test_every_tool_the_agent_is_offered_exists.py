@@ -39,13 +39,12 @@ def _prompts() -> dict[str, str]:
     from gently.harness.plan_mode.prompt import build_plan_prompt
     from gently.harness.prompts.templates import build_system_prompt
     from gently.harness.resolution_mode.prompt import build_resolution_prompt
-    from gently.harness.state import ExperimentState
     from gently.organisms import load_organism
 
     load_organism("celegans")
     load_hardware("dispim")
     return {
-        "run": build_system_prompt(ExperimentState(), None),
+        "run": build_system_prompt(None),
         "plan": build_plan_prompt(),
         "resolution": build_resolution_prompt(),
     }
@@ -62,15 +61,12 @@ def test_a_prompt_names_only_registered_tools(mode):
     )
 
 
-@pytest.mark.parametrize("allow_list", ["plan_tool_names", "resolution_tool_names"])
-def test_a_mode_allows_only_registered_tools(allow_list):
-    # get_tools_for_mode filters the registry by these names, so one that is
+@pytest.mark.parametrize("mode", ["plan", "resolution"])
+def test_a_mode_allows_only_registered_tools(mode):
+    # A tool outside its mode's list is refused when called, so a name that is
     # misspelt or deleted drops out of the mode without a sound.
-    names = None
-    for node in ast.walk(ast.parse(inspect.getsource(manager))):
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == allow_list:
-            names = set(ast.literal_eval(node.value))
-    assert names, f"{allow_list} is no longer a set literal in prompts/manager.py"
+    names = manager.MODE_TOOLS[mode]
+    assert names, f"{mode} mode allows nothing"
     assert not names - _registered()
 
 

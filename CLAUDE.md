@@ -61,12 +61,13 @@ and that changes — read it rather than trusting a list here. What stays true:
 - **A job stops at its first failing step.** A ruff failure means the mypy step
   in that job never ran, so a green re-run after fixing ruff is not evidence
   that mypy passed.
-- **CI drives a browser for one surface only.** `pytest` there includes
-  `tests/test_the_hardware_timeline_in_a_browser.py`, which launches the app
-  and drives it in Chromium; the rest of what the UI looks like and does under
+- **CI drives a browser for two surfaces only.** `pytest` there includes
+  `tests/test_the_hardware_timeline_in_a_browser.py` and
+  `tests/test_the_agent_panel_in_a_browser.py`, which launch the app and
+  drive it in Chromium; the rest of what the UI looks like and does under
   `gently/ui/web/static/js/` is still covered by nothing, so verify it by
   running the app and exercising the UI by hand, or write the browser test
-  beside that one. Locally those tests skip until
+  beside those. Locally those tests skip until
   `uv run playwright install chromium` has been run once.
 - **A name no UI script defines fails a test.**
   `tests/js/undefined-names.test.mjs` has TypeScript read every script as one
@@ -164,7 +165,7 @@ D:/Gently3/
     campaigns/{id}_{slug}/                 # a root campaign is a project; phases are child campaigns
       campaign.yaml                        # + strains[] and references[] on a root
       plan/current.yaml
-      plan/history/{YYYYMMDD_HHMM}.yaml
+      plan/history/{YYYYMMDD_HHMM}_v{N}.yaml
       templates/{name}.yaml
     session_intents/{session_id}.yaml
     planned_sessions/{id}.yaml

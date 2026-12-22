@@ -18,6 +18,9 @@ from gently.harness.tools.registry import ToolCategory, ToolExample, tool
     description=(
         "Start an adaptive timelapse that runs in the background. Agent remains responsive"
         " while acquisition continues. "
+        "Every embryo it images must be calibrated: an uncalibrated one refuses the start and"
+        " is named. Calibrate it, or leave it out with embryo_ids. "
+        "The run appears on the Operate pane as its own tactic, with the plan it was started on. "
         "Pass `monitoring_mode='expression_monitoring'` for fluorescent-reporter experiments"
         " to install reactive cadence + power rules at startup. "
         "Other monitoring_mode values: 'pre_terminal_monitoring' (hatching-timing"
@@ -33,73 +36,83 @@ async def start_adaptive_timelapse(
     condition_value: int | None = None,
     monitoring_mode: str | None = None,
     tactic_id: str | None = None,
+    allow_uncalibrated: bool = False,
     context: dict | None = None,
 ) -> str:
     """Start adaptive timelapse in background.
 
-    ``tactic_id`` (optional) links this start to a tactic in the session
-    Operation Plan: on success the tactic is transitioned to 'active', giving
-    lifecycle symmetry with stop/pause/enable_monitoring_mode/queue_burst.
+    ``tactic_id`` (optional) is a tactic already on the session's Operation
+    Plan that this start carries out; without one the run is put on the plan
+    as a tactic of its own.
+
+    ``allow_uncalibrated`` images embryos that have no fit, on invented scan
+    geometry. Only when the operator has asked for exactly that.
     """
     agent, err = require_agent(context)
     if err:
         return err
 
-    orchestrator, err = require_timelapse_orchestrator(agent)
+    _, err = require_timelapse_orchestrator(agent)
     if err:
         return err
 
+    from gently.app.orchestration.tactic_executor import start_run_as_tactic
+
+    # Some tool calls pass "embryo_1,embryo_2" rather than a list.
+    if isinstance(embryo_ids, str):
+        embryo_ids = [e.strip() for e in embryo_ids.split(",") if e.strip()]
+    ids = list(embryo_ids or []) or [
+        e.id for e in agent.experiment.embryos.values() if not e.should_skip
+    ]
+    if not ids:
+        return "No embryos to image. Add embryos first."
+    tactic: dict = {
+        "name": "Adaptive timelapse",
+        "kind": "standing_timelapse",
+        "scope": {"mode": "embryos", "embryo_ids": ids},
+        "structure": {
+            "cadence_s": interval_seconds,
+            "interval": interval_seconds,
+            "stop_condition": stop_condition,
+            "condition_value": condition_value,
+            "monitoring_mode": monitoring_mode or "idle",
+            "volumes": True,
+        },
+        "rationale": "Started in conversation with the agent.",
+    }
+    if tactic_id:
+        tactic["id"] = tactic_id
+
+    # The same path a saved tactic runs by: the plan applied, the start's own
+    # refusals (calibration, a laser left high), the plan kept for the pane.
+    ran = await start_run_as_tactic(
+        agent, tactic, by="agent", allow_uncalibrated=allow_uncalibrated
+    )
+    result = str(ran.get("message") or "")
+    if not ran.get("started"):
+        return f"Not started: {result}" if not ran.get("ok") else result
+
+    # Best-effort auto-link to a matching plan item (Feature 3)
     try:
-        result = await orchestrator.start(
-            embryo_ids=embryo_ids,
-            stop_condition=stop_condition,
-            base_interval_seconds=interval_seconds,
-            condition_value=condition_value,
-        )
+        cs = getattr(agent, "context_store", None)
+        if cs:
+            from .plan_execution_tools import try_auto_link_plan_item
 
-        # Best-effort auto-link to a matching plan item (Feature 3)
-        try:
-            cs = getattr(agent, "context_store", None)
-            if cs:
-                from .plan_execution_tools import try_auto_link_plan_item
-
-                session_id = getattr(agent, "session_id", None)
-                if session_id:
-                    linked = try_auto_link_plan_item(
-                        cs,
-                        session_id,
-                        stop_condition,
-                        interval_seconds,
-                        store=getattr(agent, "store", None),
-                    )
-                    if linked:
-                        result += f"\n(Auto-linked to plan item: '{linked}')"
-        except Exception:
-            pass  # Never block timelapse
-
-        # Optionally install a monitoring mode at startup. The mode IS the
-        # reactive control — without one, embryos stay at base interval
-        # regardless of what detectors observe.
-        if monitoring_mode and monitoring_mode != "idle":
-            try:
-                mode_result = orchestrator.enable_monitoring_mode(monitoring_mode)
-                result += f"\n{mode_result}"
-            except Exception as e:
-                result += f"\n(Failed to enable monitoring mode '{monitoring_mode}': {e})"
-
-        # Lifecycle symmetry: mark the linked tactic active (best-effort).
-        if tactic_id:
-            try:
-                cs = getattr(agent, "context_store", None)
-                session_id = getattr(agent, "session_id", None)
-                if cs and session_id:
-                    cs.transition_tactic(session_id, tactic_id, "active")
-            except Exception:
-                pass  # never block the timelapse
-
-        return result
-    except Exception as e:
-        return f"Error starting timelapse: {str(e)}"
+            session_id = getattr(agent, "session_id", None)
+            if session_id:
+                linked = try_auto_link_plan_item(
+                    cs,
+                    session_id,
+                    stop_condition,
+                    interval_seconds,
+                    store=getattr(agent, "store", None),
+                    condition_value=condition_value,
+                )
+                if linked:
+                    result += f"\n(Auto-linked to plan item: '{linked}')"
+    except Exception:
+        pass  # Never block timelapse
+    return result
 
 
 @tool(

@@ -115,10 +115,11 @@ Demo data for benchmarking is in `benchmarks/data/` if available, or you can use
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | *(required)* | Claude API access |
-| `GENTLY_MODEL_MAIN` | `claude-opus-4-6` | Main agent model |
-| `GENTLY_MODEL_PERCEPTION` | `claude-opus-4-5-20251101` | VLM perception model |
-| `GENTLY_MODEL_FAST` | `claude-haiku-4-5-20251001` | Fast reasoning (subagents) |
-| `GENTLY_MODEL_MEDIUM` | `claude-sonnet-4-5-20250929` | Medium reasoning (verification) |
+| `GENTLY_MODEL_MAIN` | `claude-opus-5-6` | The conversation: planning and tools |
+| `GENTLY_MODEL_PERCEPTION` | `claude-opus-5-6` | Looking at images, and chat |
+| `GENTLY_MODEL_FAST` | `claude-haiku-5-5` | Quick checks (the verifier, blank images, summaries) |
+| `GENTLY_MODEL_MEDIUM` | `claude-opus-5-6` | Onboarding summaries |
+| `GENTLY_MODEL_REFUSAL_FALLBACK` | `claude-opus-5-5` | What the conversation runs on when the main model cannot be used; empty turns the fallback off |
 | `GENTLY_STORAGE_PATH` | `D:/Gently3` on Windows, `~/Gently3` elsewhere | Session and data storage |
 
 ## What's NOT Available Offline

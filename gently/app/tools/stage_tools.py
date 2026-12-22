@@ -105,7 +105,9 @@ async def move_stage(x: float, y: float, context: dict | None = None) -> str:
         return "Error: No microscope client connected"
 
     try:
-        await client.move_to_position(x=x, y=y)
+        moved = await client.move_to_position(x=x, y=y)
+        if isinstance(moved, dict) and moved.get("success") is False:
+            return f"Error: the stage did not get there: {moved.get('error') or 'no reason given'}"
         pos = await client.get_stage_position()
         return f"Moved to X={pos[0]:.1f} \u00b5m, Y={pos[1]:.1f} \u00b5m"
 

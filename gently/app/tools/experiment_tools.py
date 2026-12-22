@@ -7,6 +7,7 @@ Tools for managing experiments and tracking embryo states.
 import json
 from datetime import datetime
 
+from gently.harness import embryo_removal
 from gently.harness.tools.helpers import get_embryo_or_error, require_agent
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
 
@@ -113,17 +114,18 @@ def skip_embryo(embryo_id: str, reason: str, context: dict) -> str:
 
 @tool(
     name="remove_embryo",
-    description="""Permanently remove an embryo from the experiment. This is irreversible
-- use for false detections or debris.
+    description="""Remove an embryo from the experiment - use for false detections or debris.
 Use when user says "remove embryo X", "delete embryo X", or "that's not an embryo".
-Unlike skip_embryo, this completely removes the embryo from tracking. Use carefully.""",
+Unlike skip_embryo, this takes the embryo off the list. Nothing is deleted: its folder is
+set aside in the session and the operator can restore it from the embryo list. An embryo
+the run is still imaging is refused; stop it in the run first.""",
     category=ToolCategory.EMBRYO,
     examples=[
         ToolExample("Remove embryo 4, it's a false positive", {"embryo_id": "embryo_4"}),
     ],
 )
-def remove_embryo(embryo_id: str, context: dict) -> str:
-    """Remove embryo from experiment completely"""
+async def remove_embryo(embryo_id: str, context: dict) -> str:
+    """Take an embryo off the list, through the door the roster's x uses."""
     agent, err = require_agent(context)
     if err:
         return err
@@ -133,10 +135,18 @@ def remove_embryo(embryo_id: str, context: dict) -> str:
         return err
 
     actual_id = embryo.id
-    if agent.experiment.remove_embryo(actual_id):
-        return f"Removed {actual_id} from experiment"
-    else:
+    try:
+        kept = await embryo_removal.remove_embryo(agent, actual_id, by={"by": "agent"})
+    except KeyError:
         return f"Failed to remove {embryo_id}"
+    except embryo_removal.RemovalRefused as e:
+        return f"Not removed. {e}"
+    if kept is None:
+        return f"Removed {actual_id} from experiment"
+    return (
+        f"Removed {actual_id} from experiment. Its folder is kept "
+        f"(removed/{kept['folder']}) and it can be restored from the embryo list."
+    )
 
 
 @tool(
