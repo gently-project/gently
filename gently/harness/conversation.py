@@ -131,13 +131,6 @@ class ConversationManager:
                 return "Back to run mode."
             return None
 
-        # Simple commands
-        if message_lower in ["stop", "pause", "halt"]:
-            # Note: run_engine is on agent, but this path is rarely used
-            # and the experiment status update is the important part
-            experiment.acquisition_status = "paused"
-            return "Acquisition paused. What would you like to do next?"
-
         return None
 
     # ===== Thinking Decision =====
