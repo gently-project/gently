@@ -969,6 +969,33 @@ def create_router(server) -> APIRouter:
         agent = bridge.agent if bridge is not None else None
         return getattr(agent, "client", None) if agent else None
 
+    def _did(text: str, surface: str | None = None, key: str | None = None) -> None:
+        """The operator did this to the instrument, by hand: onto the ledger
+        the agent reads at its next turn (gently/core/shared_view.py)."""
+        from gently.core.shared_view import act
+
+        act("operator", text, surface=surface, key=key)
+
+    def _place(x: float, y: float) -> str:
+        """A stage position in the operator's terms: the embryo there, if one is."""
+        bridge = getattr(server, "agent_bridge", None)
+        try:
+            for eid, e in bridge.agent.experiment.embryos.items():  # type: ignore[union-attr]
+                pos = e.position_fine or e.position_coarse or {}
+                if abs(pos["x"] - x) <= 2.0 and abs(pos["y"] - y) <= 2.0:
+                    return str(eid)
+        except Exception:
+            pass
+        return f"({x:.0f}, {y:.0f}) µm"
+
+    @router.get("/api/shared-view")
+    async def shared_view_last_hands():
+        """Who last acted on each surface of the instrument, for a page that
+        loaded after the event went by."""
+        from gently.core.shared_view import last_hands
+
+        return {"surfaces": last_hands()}
+
     async def _frame_u16(path: str, scale: int, max_dim: int | None = None) -> Response:
         """Relay a camera frame as uint16 bytes from the device layer, headers
         and all (gently.core.u16): the Operate view draws its own contrast
@@ -1560,7 +1587,9 @@ def create_router(server) -> APIRouter:
         if client is None or not getattr(client, "is_connected", False):
             raise HTTPException(status_code=503, detail="Microscope not connected")
         try:
-            return await client.set_led(str(payload.get("state", "Closed")))
+            res = await client.set_led(str(payload.get("state", "Closed")))
+            _did(f"set the LED {str(payload.get('state', 'Closed')).lower()}", "light", "led")
+            return res
         except Exception as exc:
             logger.exception("LED set command failed")
             raise HTTPException(status_code=502, detail=f"led failed: {exc}") from exc
@@ -1580,7 +1609,9 @@ def create_router(server) -> APIRouter:
         if client is None:
             raise HTTPException(status_code=503, detail="Microscope not connected")
         try:
-            return await client.set_led_intensity(pct)
+            res = await client.set_led_intensity(pct)
+            _did(f"set the LED to {pct}%", "light", "led-intensity")
+            return res
         except Exception as exc:
             logger.exception("LED intensity set failed")
             raise HTTPException(status_code=502, detail=f"led intensity failed: {exc}") from exc
@@ -1731,7 +1762,9 @@ def create_router(server) -> APIRouter:
         if client is None:
             raise HTTPException(status_code=503, detail="Microscope not connected")
         try:
-            return await client.set_laser_power(wavelength, pct)
+            res = await client.set_laser_power(wavelength, pct)
+            _did(f"set the {wavelength} laser to {pct:g}%", "light", f"laser-{wavelength}")
+            return res
         except Exception as exc:
             logger.exception("Laser power set failed")
             raise HTTPException(status_code=502, detail=f"laser power failed: {exc}") from exc
@@ -1844,7 +1877,10 @@ def create_router(server) -> APIRouter:
         if client is None:
             raise HTTPException(status_code=503, detail="Microscope not connected")
         try:
-            return await client.move_to_position(float(payload["x"]), float(payload["y"]))
+            x, y = float(payload["x"]), float(payload["y"])
+            res = await client.move_to_position(x, y)
+            _did(f"moved the stage to {_place(x, y)}", "stage", "stage-move")
+            return res
         except KeyError:
             raise HTTPException(status_code=400, detail="x and y required") from None
         except Exception as exc:
@@ -1915,6 +1951,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=502, detail=f"stage jog failed: {res.get('error') or res}"
             )
+        _did(f"jogged the stage to {_place(tx, ty)}", "stage", "stage-jog")
         return {
             "success": True,
             "x": tx,
@@ -2783,6 +2820,12 @@ def create_router(server) -> APIRouter:
                         store.save_acquisition_plan(sid, kept)
             except Exception:
                 logger.debug("could not stamp the plan's scope", exc_info=True)
+        if result.get("ok"):
+            _did(
+                f"started a run from the tactic '{stored.get('name') or stored.get('id')}'",
+                "plan",
+                "run",
+            )
         return {"success": bool(result.get("ok")), "tactic_id": stored.get("id"), "result": result}
 
     @router.get("/api/operation_plan")
@@ -3081,7 +3124,9 @@ def create_router(server) -> APIRouter:
         if delta is None:
             raise HTTPException(status_code=400, detail="delta required")
         try:
-            return await client.nudge_fdrive(delta)
+            res = await client.nudge_fdrive(delta)
+            _did("nudged the SPIM head", "head", "head")
+            return res
         except Exception as exc:
             logger.exception("fdrive nudge failed")
             raise HTTPException(status_code=502, detail=f"fdrive nudge failed: {exc}") from exc
@@ -3095,7 +3140,9 @@ def create_router(server) -> APIRouter:
         if client is None:
             raise HTTPException(status_code=503, detail="Microscope not connected")
         try:
-            return await client.raise_fdrive()
+            res = await client.raise_fdrive()
+            _did("raised the SPIM head to the top", "head", "head")
+            return res
         except Exception as exc:
             logger.exception("fdrive raise failed")
             raise HTTPException(status_code=502, detail=f"fdrive raise failed: {exc}") from exc
@@ -3122,7 +3169,9 @@ def create_router(server) -> APIRouter:
                 ),
             )
         try:
-            return await client.goto_fdrive(position)
+            res = await client.goto_fdrive(position)
+            _did(f"sent the SPIM head to {position:.0f} µm", "head", "head")
+            return res
         except Exception as exc:
             logger.exception("fdrive goto failed")
             raise HTTPException(status_code=502, detail=f"fdrive goto failed: {exc}") from exc
@@ -3776,6 +3825,8 @@ def create_router(server) -> APIRouter:
                         }
                     )
                 new_tactics = _validate_tactics(new_tactics)
+                for t in new_tactics:
+                    t["by"] = "operator"
                 plan = cs.get_operation_plan(sid) or {
                     "session_id": sid,
                     "title": "Operate session",
@@ -3799,6 +3850,13 @@ def create_router(server) -> APIRouter:
             except Exception:
                 logger.debug("timelapse tactic seeding skipped", exc_info=True)
 
+        n = len(embryo_ids) if embryo_ids else 0
+        _did(
+            f"started a run from the Acquisition pane: every {interval_seconds:g} s"
+            + (f", {n} embryo{'s' if n != 1 else ''}" if n else ""),
+            "plan",
+            "run",
+        )
         return {
             "started": True,
             "result": result,
@@ -4042,6 +4100,7 @@ def create_router(server) -> APIRouter:
         except Exception as exc:
             logger.exception("Stop embryo failed")
             raise HTTPException(status_code=502, detail=f"stop embryo failed: {exc}") from exc
+        _did(f"stopped imaging {embryo_id}", "plan", f"stop-{embryo_id}")
         return {"success": True, "embryo_id": embryo_id, "result": result}
 
     @router.post(
@@ -4078,6 +4137,7 @@ def create_router(server) -> APIRouter:
             reason = str(payload.get("reason", "user_request"))
             res = await orch.stop(reason=reason)
             _reconcile_operate_tactics(orch, agent, "done", clear=True)
+            _did("stopped the run", "plan", "run")
             return {"stopped": True, "result": res}
         except Exception as exc:
             logger.exception("Timelapse stop failed")
@@ -4092,6 +4152,7 @@ def create_router(server) -> APIRouter:
         try:
             res = await orch.pause()
             _reconcile_operate_tactics(orch, agent, "paused", clear=False)
+            _did("paused the run", "plan", "run")
             return {"paused": True, "result": res}
         except Exception as exc:
             logger.exception("Timelapse pause failed")
@@ -4110,9 +4171,11 @@ def create_router(server) -> APIRouter:
             if can_continue:
                 res = await orch.continue_run()
                 _reawaken_operate_tactics(orch, agent)
+                _did("carried on the interrupted run", "plan", "run")
                 return {"resumed": True, "continued": True, "result": res}
             res = await orch.resume()
             _reconcile_operate_tactics(orch, agent, "active", clear=False)
+            _did("resumed the run", "plan", "run")
             return {"resumed": True, "result": res}
         except Exception as exc:
             logger.exception("Timelapse resume failed")

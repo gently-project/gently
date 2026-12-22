@@ -35,8 +35,9 @@ if TYPE_CHECKING:
 
 from gently_perception import Perceiver
 
-from ..core import EventType, emit, get_event_bus
+from ..core import EventType, emit, get_event_bus, shared_view
 from ..core.file_store import FileStore
+from ..core.shared_view import ActivityDigest
 from ..harness.conversation import ConversationManager
 from ..harness.orchestration.plan_synthesis import PlanLibrary, PlanSynthesizer, PlanValidator
 from ..harness.prompts.manager import PromptManager
@@ -189,6 +190,8 @@ class MicroscopyAgent:
 
         # Event bus for async messaging (must be before perception manager)
         self._event_bus = get_event_bus()
+        # What the operator and the run did between the agent's turns.
+        self._activity = ActivityDigest(self._event_bus)
 
         # Broadcast the embryo list whenever it mutates. Hooked through the
         # state object's observer so add/remove/nickname/restore all publish
@@ -650,6 +653,10 @@ class MicroscopyAgent:
         self.experiment.acquisition_status = "idle"
         self.experiment.metadata.pop("restored_from", None)
         self.conversation.conversation_history = []
+        # The last session's doings are not this one's.
+        if (activity := getattr(self, "_activity", None)) is not None:
+            activity.take()
+        shared_view.forget()
 
         if session_id is None:
             self.sessions.create_session()
@@ -1217,6 +1224,16 @@ class MicroscopyAgent:
         except Exception:
             logger.exception("Failed to publish EMBRYOS_UPDATE")
 
+    def _with_instrument_activity(self, user_message: str):
+        """The user's turn, led by what happened on the instrument since the
+        agent's last one. With the newest turn and never in the system prompt:
+        that block is cached, and this changes every turn."""
+        activity = getattr(self, "_activity", None)
+        digest = activity.take() if activity is not None else ""
+        if not digest:
+            return user_message
+        return [{"type": "text", "text": digest}, {"type": "text", "text": user_message}]
+
     def _mark_significant_action(self, action_type: str):
         """Mark that a significant action occurred (triggers auto-save)."""
         self._auto_save()
@@ -1263,7 +1280,9 @@ class MicroscopyAgent:
         self._update_system_prompt(context_summary)
 
         # Add user message to history
-        self.conversation.conversation_history.append({"role": "user", "content": user_message})
+        self.conversation.conversation_history.append(
+            {"role": "user", "content": self._with_instrument_activity(user_message)}
+        )
 
         tools = self._get_tools_for_mode()
         cached_prompt = self._get_cached_system_prompt()
@@ -1322,7 +1341,9 @@ class MicroscopyAgent:
             )
             self._update_system_prompt(context_summary)
 
-            self.conversation.conversation_history.append({"role": "user", "content": user_message})
+            self.conversation.conversation_history.append(
+                {"role": "user", "content": self._with_instrument_activity(user_message)}
+            )
 
             tools = self._get_tools_for_mode()
             cached_prompt = self._get_cached_system_prompt()

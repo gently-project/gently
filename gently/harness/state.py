@@ -42,6 +42,17 @@ from gently.hardware.dispim.calibration import CalibrationPrior
 logger = logging.getLogger(__name__)
 
 
+def _param_words(name: str, old: Any, new: Any) -> str:
+    """One changed acquisition parameter, as the ledger says it."""
+
+    def n(v: Any) -> str:
+        return "unset" if v is None else f"{v:g}" if isinstance(v, float) else str(v)
+
+    if name.startswith("laser_power_") and name.endswith("_pct"):
+        return f"{name[12:-4]} power {n(old)}% -> {n(new)}%".replace("unset%", "unset")
+    return f"{name} {n(old)} -> {n(new)}"
+
+
 @dataclass
 class FocusDataPoint:
     """
@@ -989,6 +1000,15 @@ class ExperimentState:
             applied[name] = (old, value)
         if applied:
             self.notify_embryos_changed()
+            from gently.core.shared_view import act
+
+            said = ", ".join(_param_words(n, o, v) for n, (o, v) in applied.items())
+            act(
+                by,
+                f"set {said} on {embryo_id}",
+                surface="params",
+                key=f"params:{embryo_id}:{'+'.join(applied)}",
+            )
         return applied
 
     def notify_embryos_changed(self) -> None:

@@ -3149,6 +3149,10 @@ const OperateManager = (function () {
             const held = heldAcross(targets, f.key);
             const el = $(f.id);
             if (!el) return;
+            // The agent's hand on a field, on its label: the embryos' own
+            // record of who set it, so it is there after a reload too.
+            const label = document.querySelector(`label[for="${f.id}"]`);
+            if (label) label.toggleAttribute('data-sv-agent', !!held && held.by.includes('agent'));
             if (held === null) { el.placeholder = f.id === 'op-plan-slices' || f.id === 'op-plan-exposure' ? '' : 'as it is'; return; }
             if (!_planDirty) {
                 // Derived, not remembered: the field shows what the embryos
@@ -4326,6 +4330,8 @@ const OperateManager = (function () {
         const why = /^Started from the Operate Run step\.?$/.test(String(t.rationale || '').trim()) ? '' : (t.rationale || '');
         return `<div class="op-tcard st-${escapeHtml(state)}">` +
             `<div class="op-tcard-head"><span class="op-tcard-name">${escapeHtml(t.name || t.id)}</span>` +
+            // Whose tactic it is, when it is the agent's (the plan says: `by`).
+            (t.by === 'agent' ? '<span class="sv-chip" title="Put on the plan by the agent">agent</span>' : '') +
             `<span class="op-tcard-state">${escapeHtml(state)}</span></div>` +
             (kind ? `<div class="op-tcard-kind">${escapeHtml(kind)}</div>` : '') +
             (meta.length ? `<div class="op-tcard-meta">${escapeHtml(meta.join(' · '))}</div>` : '') +
@@ -5170,6 +5176,9 @@ const OperateManager = (function () {
             ['ACQUISITION_STARTED', 'ACQUISITION_COMPLETED', 'ACQUISITION_STOPPED',
              'ACQUISITION_FAILED', 'TIMELAPSE_STATE', 'VOLUME_ACQUIRED', 'IMAGE_ACQUIRED',
              'EMBRYO_TERMINATED'].forEach(ev => ClientEventBus.on(ev, () => { if (_pane === 'acquire') scheduleRenderRun(); }));
+            // The plan's tactics change under the page too: the agent puts one
+            // on (apply_tactic), and the card was up to five seconds behind.
+            ClientEventBus.on('CONTEXT_UPDATED', d => { if (d && d.kind === 'operation_plan' && _pane === 'acquire') scheduleRenderRun(); });
             // The agent asking for marks. One surface, two invocations.
             ClientEventBus.on('MARKING_IMAGE', onMarkingImage);
             ClientEventBus.on('DEVICE_STATE_UPDATE', p => {

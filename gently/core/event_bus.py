@@ -118,6 +118,10 @@ class EventType(Enum):
     OPERATOR_EDITED_EMBRYO = auto()  # Map drag/drop -> PUT /api/embryos/{id}/position
     OPERATOR_REMOVED_EMBRYO = auto()  # Map delete  -> DELETE /api/embryos/{id}
     OPERATOR_MARKED_EMBRYOS = auto()  # Marking canvas "Done" — operator confirmed N positions
+    # Who did what to the instrument, in a sentence: {by, text, surface, key,
+    # phase, ok}. The agent reads these back at its next turn and the page
+    # marks the panel `surface` names (gently/core/shared_view.py).
+    INSTRUMENT_ACTION = auto()
 
     # System events
     ERROR_OCCURRED = auto()

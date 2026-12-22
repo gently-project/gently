@@ -361,6 +361,7 @@ def append_tactic_to_plan(agent, tactic: dict) -> dict | None:
     t.setdefault("kind", "custom")
     t.setdefault("state", "planned")
     t.setdefault("name", t.get("kind", "tactic"))
+    t.setdefault("by", "operator")  # this door is Operate's; the agent's is apply_tactic
     (validated,) = _validate_tactics([t])
     plan = cs.get_operation_plan(sid) or {
         "session_id": sid,

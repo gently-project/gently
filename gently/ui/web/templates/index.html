@@ -768,7 +768,7 @@
                            The whole panel, on both cameras: the LED had a card
                            of its own on the old Bottom cam pane, a second
                            window on the same state. -->
-                      <div class="op-panel" id="op-light-host"></div>
+                      <div class="op-panel" id="op-light-host" data-sv="light"></div>
 
                       <div class="op-panel" id="op-sheet">
                         <h3 class="op-panel-name">Sheets <em id="op-sheet-side">both sides</em><button class="lim-open" type="button" data-limits-open="galvo,piezo" title="Edit the bounds the galvo and the piezo are held to">limits</button></h3>
@@ -850,7 +850,7 @@
                          the press that measures it, the graphs behind it, and
                          the same for several embryos at once. It was a row and a
                          fold inside the Sheet panel. #}
-                      <div class="op-panel" id="op-calib">
+                      <div class="op-panel" id="op-calib" data-sv="calibration">
                         <h3 class="op-panel-name">Calibration <em id="op-calib-who">no embryo selected</em></h3>
                         <div class="op-calib-fits" id="op-cal-fits" aria-live="polite"></div>
                         <div class="op-row op-fitrow">
@@ -967,7 +967,7 @@
                     </div>
 
                     <div class="op-inst-col">
-                      <div class="op-panel op-gauge op-gauge-h" id="op-gauge-fd" data-status="unknown">
+                      <div class="op-panel op-gauge op-gauge-h" id="op-gauge-fd" data-status="unknown" data-sv="head">
                         <h3 class="op-panel-name op-gauge-name">Head <em>sample → objective</em><button class="lim-open" type="button" data-limits-open="spim_head,spim_head_typed" title="Edit the bounds the head is held to">limits</button></h3>
                         <div class="op-gauge-head">
                           <span class="op-gauge-read"><b class="op-num" id="op-fd-pos">—</b><i>µm</i></span>
@@ -1013,7 +1013,7 @@
                         <div class="op-gauge-foot"><span id="op-fd-band">position unknown</span></div>
                       </div>
 
-                      <div class="op-panel" id="op-stage-panel">
+                      <div class="op-panel" id="op-stage-panel" data-sv="stage">
                         <h3 class="op-panel-name">Stage<button class="lim-open" type="button" data-limits-open="xy_x,xy_y" title="Edit the region the XY stage is held to">limits</button></h3>
                         <!-- The XY stage: panels/stage-pad.js owns the markup;
                              the server keeps the target inside the envelope. -->
@@ -1069,7 +1069,7 @@
 
                     {# ── the dish, as a table ───────────────────────────── #}
                     <aside class="op-acq-dish" aria-label="The embryos and fields this run goes to">
-                      <div class="op-panel op-acq-roster">
+                      <div class="op-panel op-acq-roster" data-sv="embryos">
                         <h3 class="op-panel-name">Embryos <em class="op-num" id="op-roster-count">0</em><em id="op-roster-inrun"></em></h3>
                         <!-- Which embryos, said out loud. "All subjects" is the
                              default and is what this pane has always done; a plain
@@ -1158,7 +1158,7 @@
                            Off, what is left is a brightfield run: the bottom
                            camera's frame on the cadence and nothing of the SPIM
                            head — no volumes, no lasers, no calibration asked for. #}
-                        <div class="op-panel op-plan-chan">
+                        <div class="op-panel op-plan-chan" data-sv="params">
                           <h3 class="op-panel-name"><label class="op-plan-check"><input type="checkbox" id="op-plan-spim" checked> SPIM volume</label>
                             <em id="op-plan-spim-cap">every embryo, every round</em></h3>
                           <div class="op-plan-spim-body" id="op-plan-spim-body">
@@ -1299,7 +1299,7 @@
                         </div>
 
                         {# ── during a run ── #}
-                        <div class="op-panel op-acq-clock" data-when="watch">
+                        <div class="op-panel op-acq-clock" data-when="watch" data-sv="plan">
                           <h3 class="op-panel-name">Run <em id="op-run-state"></em></h3>
                           <div class="op-run-status" id="op-run-status"></div>
                           <div class="op-actions" id="op-run-actions" hidden>
@@ -1905,6 +1905,7 @@
     <script src="/static/js/ask-overlay.js"></script>
     <script src="/static/js/shell.js"></script>
     <script src="/static/js/context-surface.js"></script>
+    <script src="/static/js/shared-view.js"></script>
     <!-- The Atrium spatial shell. Inert unless ?atrium=1. docs/atrium/SPEC.md -->
     <script src="/static/js/atrium.js"></script>
 
