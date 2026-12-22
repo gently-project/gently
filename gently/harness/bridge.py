@@ -1563,6 +1563,9 @@ class AgentBridge:
             "output_tokens": output_t,
             "total_tokens": input_t + output_t,
             "api_calls": api_calls,
+            # input_tokens leaves these out; a cost needs all three
+            "cache_creation_tokens": getattr(c, "cache_creation_tokens", 0),
+            "cache_read_tokens": getattr(c, "cache_read_tokens", 0),
         }
 
     def get_connect_metadata(self) -> dict:

@@ -73,7 +73,14 @@ def synthetic_volume(
     return np.clip(vol, 0, 65535).astype(np.uint16)
 
 
-def seed(store: FileStore, *, n_embryos: int, n_timepoints: int, seed_val: int) -> str:
+def seed(
+    store: FileStore,
+    *,
+    n_embryos: int,
+    n_timepoints: int,
+    seed_val: int,
+    frame: tuple[int, int] = (128, 128),
+) -> str:
     rng = np.random.default_rng(seed_val)
     random.seed(seed_val)
 
@@ -122,7 +129,7 @@ def seed(store: FileStore, *, n_embryos: int, n_timepoints: int, seed_val: int) 
         # each embryo starts at a different point in development
         start = rng.integers(0, 4)
         for t in range(n_timepoints):
-            vol = synthetic_volume(rng, n_cells=min(2 + t // 2, 12))
+            vol = synthetic_volume(rng, h=frame[0], w=frame[1], n_cells=min(2 + t // 2, 12))
             tmp = incoming / f"{uuid.uuid4().hex[:12]}.tif"
             try:
                 import tifffile
@@ -294,6 +301,14 @@ def main() -> int:
     ap.add_argument("--timepoints", type=int, default=12)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument(
+        "--frame",
+        type=int,
+        nargs=2,
+        default=[128, 128],
+        metavar=("H", "W"),
+        help="frame size in pixels; the rig's camera is 512 1024",
+    )
+    ap.add_argument(
         "--url",
         default="http://localhost:8080",
         help="running server, for calibration images (in-memory only)",
@@ -311,7 +326,13 @@ def main() -> int:
         return 2
 
     store = FileStore(root)
-    sid = seed(store, n_embryos=args.embryos, n_timepoints=args.timepoints, seed_val=args.seed)
+    sid = seed(
+        store,
+        n_embryos=args.embryos,
+        n_timepoints=args.timepoints,
+        seed_val=args.seed,
+        frame=(args.frame[0], args.frame[1]),
+    )
     seed_context(root, sid)
     if not args.no_calibration:
         seed_calibration(

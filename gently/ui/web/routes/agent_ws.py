@@ -174,6 +174,10 @@ def create_router(server) -> APIRouter:
             _record({"role": "autonomous_start", "trigger": msg.get("trigger", "")})
         elif t == "text":
             _history_state["agent_buf"] = (_history_state["agent_buf"] or "") + msg.get("text", "")
+        elif t == "tool_call" and msg.get("parent_id"):
+            # A subagent's own tool call: in its transcript file, not the chat's
+            # history. The delegating call's summary line carries the count and cost.
+            pass
         elif t == "tool_call":
             _flush_agent_buf()
             _record(

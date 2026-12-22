@@ -344,6 +344,41 @@ const AgentChat = (() => {
         if (activityEl && activityEl.parentNode) activityEl.parentNode.removeChild(activityEl);
     }
 
+    // ── Subagent steps ────────────────────────────────────────
+    // A delegate call's row grows a folded list of what its subagent is doing:
+    // one line per tool call, counted in the fold's label. `done` is the
+    // tool_call that follows a tool_start for the same tool_id.
+    function subagentStep(msg, done) {
+        const parent = [...log.querySelectorAll('.ac-tool')]
+            .filter(e => e.dataset.toolId === msg.parent_id)[0];
+        if (!parent) return;
+        let sub = parent.querySelector('.ac-sub');
+        if (!sub) {
+            sub = document.createElement('details');
+            sub.className = 'ac-sub';
+            sub.innerHTML = '<summary></summary>';
+            parent.appendChild(sub);
+        }
+        let row = [...sub.querySelectorAll('.ac-sub-step')]
+            .filter(e => e.dataset.toolId === msg.tool_id)[0];
+        if (!row) {
+            row = document.createElement('div');
+            row.className = 'ac-sub-step';
+            row.dataset.toolId = msg.tool_id || '';
+            sub.appendChild(row);
+        }
+        const args = fmtArgs(msg.tool_input);
+        const dur = done && msg.duration ? ` · ${msg.duration.toFixed(1)}s` : '';
+        const mark = !done ? '…' : (msg.is_error ? '⚠' : '✓');
+        row.textContent = `${mark} ${msg.tool_name || 'tool'}${args ? ' ' + args : ''}${dur}`;
+        const n = sub.querySelectorAll('.ac-sub-step').length;
+        const role = parent.dataset.role || 'sub';
+        sub.querySelector('summary').textContent =
+            `${role} subagent · ${n} tool call${n === 1 ? '' : 's'}` +
+            (done ? '' : ` · ${msg.tool_name || ''}`);
+        scrollToBottom(false);
+    }
+
     // ── Message elements ──────────────────────────────────────
     function addTurn(role) {
         const wrap = document.createElement('div');
@@ -523,11 +558,16 @@ const AgentChat = (() => {
                 // ask_user_choice renders as a choice card via choice_request —
                 // skip the noisy spinning tool row for it.
                 if (msg.tool_name === 'ask_user_choice') break;
+                // A subagent's own tool call: a line in the folded list under
+                // the call that delegated to it, not a row of the conversation.
+                if (msg.parent_id) { subagentStep(msg, false); break; }
                 const label = msg.tool_label || msg.tool_name || 'tool';
                 const args = fmtArgs(msg.tool_input);
                 const el = document.createElement('div');
                 el.className = 'ac-tool ac-tool-running';
                 el.dataset.tool = msg.tool_name || '';
+                if (msg.tool_id) el.dataset.toolId = msg.tool_id;
+                if (msg.tool_name === 'delegate') el.dataset.role = (msg.tool_input || {}).role || '';
                 el.innerHTML =
                     `<div class="ac-tool-head"><span class="ac-tool-spin"></span>` +
                     `<span class="ac-tool-name">${escapeHtml(label)}</span></div>` +
@@ -539,9 +579,13 @@ const AgentChat = (() => {
             }
 
             case 'tool_call': {
+                if (msg.parent_id) { subagentStep(msg, true); break; }
                 const running = [...log.querySelectorAll('.ac-tool-running')]
                     .filter(e => e.dataset.tool === (msg.tool_name || ''));
-                const el = running[running.length - 1];
+                const el = running.filter(e => msg.tool_id && e.dataset.toolId === msg.tool_id)[0]
+                    || running[running.length - 1];
+                // The subagent's steps live inside the row this is about to redraw.
+                const steps = el && el.querySelector('.ac-sub');
                 const label = msg.tool_name || 'tool';
                 const dur = msg.duration
                     ? ` · ${(msg.duration.toFixed ? msg.duration.toFixed(1) : msg.duration)}s` : '';
@@ -562,6 +606,7 @@ const AgentChat = (() => {
                 if (el) {
                     el.className = 'ac-tool ac-tool-done' + (isErr ? ' ac-tool-err' : '');
                     el.innerHTML = html;
+                    if (steps) el.appendChild(steps);
                 } else {
                     // No matching running row (e.g. after a reconnect) — append fresh.
                     const fresh = document.createElement('div');

@@ -271,6 +271,9 @@ body.chat-docked .agent-chat:not(.open) > .agent-rail { display: flex; }
 .ac-tool-summary { color: var(--text-muted); padding-left: 19px; word-break: break-word; }
 .ac-tool-summary-err { color: var(--accent-red); }
 .ac-tool-warn { color: var(--accent-amber); }
+.ac-sub { padding-left: 19px; color: var(--text-muted); }
+.ac-sub > summary { cursor: pointer; }
+.ac-sub-step { padding-left: 14px; word-break: break-word; }
 .ac-tool-err { border-color: color-mix(in srgb, var(--accent-red) 35%, transparent); }
 .ac-tool-spin {
     width: 11px; height: 11px; border-radius: 50%;
