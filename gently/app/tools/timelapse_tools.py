@@ -227,6 +227,7 @@ async def start_brightfield_timelapse(
 
 @tool(
     name="get_timelapse_status",
+    mutates=False,
     description="Get current status of the running timelapse including per-embryo progress",
     category=ToolCategory.EXPERIMENT,
 )
@@ -675,6 +676,7 @@ async def classify_embryo_stage(embryo_id: str, context: dict | None = None) -> 
 
 @tool(
     name="get_stage_history",
+    mutates=False,
     description="Get the developmental stage progression history for an embryo",
     category=ToolCategory.ANALYSIS,
 )
@@ -771,6 +773,7 @@ def _perceiver_hatching_estimate(session) -> float | None:
 
 @tool(
     name="predict_hatching",
+    mutates=False,
     description=(
         "Predict time-to-hatching for an embryo with confidence intervals based on"
         " developmental stage"
@@ -1089,6 +1092,7 @@ def set_photodose_budget(
 
 @tool(
     name="get_photodose_status",
+    mutates=False,
     description="""Report each embryo's cumulative light exposure vs its photodose budget,
 and which are paused over budget.
 Use to reason about gentleness before/after changing the budget, power, or cadence.""",

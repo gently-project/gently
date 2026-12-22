@@ -10,6 +10,7 @@ from ...tools.registry import ToolCategory, ToolExample, tool
 
 @tool(
     name="query_lab_history",
+    mutates=False,
     description=(
         "Search the lab's past sessions, campaigns, and learnings for relevant "
         "context. Use this to find out if similar experiments have been done "
@@ -100,6 +101,7 @@ async def query_lab_history(
 
 @tool(
     name="check_hardware_capability",
+    mutates=False,
     description=(
         "Check if the microscope hardware can perform a specific type of "
         "imaging. Returns hardware specs, limits, and recommendations."

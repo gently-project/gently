@@ -43,6 +43,7 @@ async def analyze_volume(
 
 @tool(
     name="get_recent_perceptions",
+    mutates=False,
     description="""Get the latest perception state for one embryo or all embryos:
 current developmental stage, how many consecutive observations it has held that stage
 (stability), a possible-arrest signal, the recent stage trajectory, and the
@@ -131,6 +132,7 @@ def get_recent_perceptions(
 
 @tool(
     name="get_detection_summary",
+    mutates=False,
     description="Get summary of all detections across all embryos",
     category=ToolCategory.DETECTION,
 )

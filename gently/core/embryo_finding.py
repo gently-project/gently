@@ -123,7 +123,7 @@ def claude_boxes(
 
             model = settings.models.perception
         except Exception:
-            model = "claude-opus-4-8"
+            model = "claude-opus-5-6"
 
     ratio = flatten(image, dark, flat)
     h, w = ratio.shape[:2]
@@ -143,7 +143,8 @@ def claude_boxes(
     try:
         message = client.messages.create(
             model=model,
-            max_tokens=1500,
+            max_tokens=4000,
+            output_config={"effort": "medium"},
             messages=[
                 {
                     "role": "user",

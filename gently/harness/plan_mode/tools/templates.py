@@ -58,6 +58,7 @@ async def save_plan_template(
 
 @tool(
     name="list_templates",
+    mutates=False,
     description=(
         "List all saved plan templates. Shows name, description, and "
         "creation date for each template."

@@ -1,7 +1,7 @@
 """Reading the session's images and predictions from disk, and handing that
 reading to a subagent."""
 
-from gently.harness.subagents import ROLES, delegate_to
+from gently.harness.subagents import OPEN_WHEN, ROLES, delegate_to, open_role
 from gently.harness.tools.helpers import require_agent
 from gently.harness.tools.registry import ToolCategory, ToolParameter, get_tool_registry, tool
 
@@ -19,6 +19,7 @@ def _span(available: list[int], first: int, last: int, default_last_n: int) -> l
 
 @tool(
     name="read_projections",
+    mutates=False,
     description=f"""Look at an embryo's stored projections (one image per timepoint) from the
 current session. Returns the images themselves, each labelled with its timepoint, up to
 {MAX_IMAGES} per call. With no range given, returns the newest 8.
@@ -80,6 +81,7 @@ def read_projections(
 
 @tool(
     name="read_predictions",
+    mutates=False,
     description="""Read the stored stage predictions for an embryo in the current session:
 per timepoint, the predicted stage, confidence, whether it was called transitional, and the
 start of the reasoning. These are what perception wrote to disk when each volume was
@@ -128,7 +130,9 @@ def read_predictions(
     return "\n".join(lines)
 
 
-_ROLE_LINES = "\n".join(f"- {r.when}" for r in ROLES.values() if r.name != "watch")
+_ROLE_LINES = "\n".join(
+    [f"- {r.when}" for r in ROLES.values() if r.name != "watch"] + [f"- {OPEN_WHEN}"]
+)
 
 
 @get_tool_registry().register(
@@ -155,18 +159,35 @@ Roles:
 {_ROLE_LINES}""",
     category=ToolCategory.ANALYSIS,
     parameters=[
-        ToolParameter("role", "string", "Which subagent.", enum=[n for n in ROLES if n != "watch"]),
+        ToolParameter(
+            "role", "string", "Which subagent.", enum=[n for n in ROLES if n != "watch"] + ["open"]
+        ),
         ToolParameter(
             "task", "string", "The job, complete enough to act on without this conversation."
         ),
+        ToolParameter(
+            "instructions",
+            "string",
+            "For the open role only: who the subagent is for this job, how to go about it, "
+            "and the form of the answer you want back. A few sentences.",
+            required=False,
+        ),
     ],
 )
-async def delegate(role: str, task: str, context: dict | None = None) -> str:
+async def delegate(
+    role: str, task: str, instructions: str | None = None, context: dict | None = None
+) -> str:
     """Run a subagent and return its final message under a one-line trace."""
     _, err = require_agent(context)
     if err:
         return err
-    if role not in ROLES or role == "watch":
+    if role == "open":
+        if not (instructions or "").strip():
+            return "Error: the open role needs `instructions`: you are defining the subagent."
+        chosen = open_role(instructions or "", get_tool_registry())
+    elif role in ROLES and role != "watch":
+        chosen = ROLES[role]
+    else:
         return f"Error: no such role '{role}'."
-    result = await delegate_to(ROLES[role], task, context)
+    result = await delegate_to(chosen, task, context)
     return f"[{result.summary}]\n{result.text}"

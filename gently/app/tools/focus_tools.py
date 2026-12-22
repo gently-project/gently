@@ -296,6 +296,7 @@ async def get_focus_score(
 
 @tool(
     name="get_focus_history",
+    mutates=False,
     description="""Get the focus history for an embryo showing all piezo-galvo measurements
 over time.
 Shows drift rate, piezo-galvo fit, and individual measurements. Use to understand how focus

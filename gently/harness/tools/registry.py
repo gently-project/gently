@@ -83,6 +83,9 @@ class ToolDefinition:
     parameters: list[ToolParameter] = field(default_factory=list)
     category: ToolCategory = ToolCategory.UTILITY
     requires_microscope: bool = False
+    # Assumed to change something (the instrument, the run, the plan, a file)
+    # unless it declares that it only reads. A subagent is given only readers.
+    mutates: bool = True
     is_async: bool = False
     tags: list[str] = field(default_factory=list)
     examples: list[ToolExample] = field(default_factory=list)
@@ -300,6 +303,7 @@ class ToolRegistry:
         category: ToolCategory = ToolCategory.UTILITY,
         requires_microscope: bool = False,
         tags: list[str] | None = None,
+        mutates: bool = True,
         parameters: list[ToolParameter] | None = None,
         examples: list[ToolExample] | None = None,
     ) -> Callable:
@@ -329,6 +333,8 @@ class ToolRegistry:
             Tool category for filtering
         requires_microscope : bool
             Whether tool requires microscope connection
+        mutates : bool
+            False for a tool that only reads. True is the default.
         tags : list of str, optional
             Additional tags for filtering
         parameters : list of ToolParameter, optional
@@ -352,6 +358,7 @@ class ToolRegistry:
                 parameters=tool_params,
                 category=category,
                 requires_microscope=requires_microscope,
+                mutates=mutates,
                 is_async=asyncio.iscoroutinefunction(func),
                 tags=tags or [],
                 examples=examples or [],
@@ -569,6 +576,7 @@ def tool(
     category: ToolCategory = ToolCategory.UTILITY,
     requires_microscope: bool = False,
     tags: list[str] | None = None,
+    mutates: bool = True,
     examples: list[ToolExample] | None = None,
 ) -> Callable:
     """
@@ -593,5 +601,6 @@ def tool(
         category=category,
         requires_microscope=requires_microscope,
         tags=tags,
+        mutates=mutates,
         examples=examples,
     )

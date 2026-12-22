@@ -17,6 +17,7 @@ def _get_memory(context: dict | None):
 
 @tool(
     name="recall_campaigns",
+    mutates=False,
     description=(
         "List research campaigns with their description, target, progress, "
         "and plan status. Use this to see what experiments are planned or "
@@ -47,6 +48,7 @@ async def recall_campaigns(
 
 @tool(
     name="recall_learnings",
+    mutates=False,
     description=(
         "Search or list what the lab has learned from past experiments. "
         "Returns insights with confidence levels and supporting evidence."
@@ -77,6 +79,7 @@ async def recall_learnings(
 
 @tool(
     name="recall_observations",
+    mutates=False,
     description=(
         "Search or list observations from past sessions. Can filter by keyword or embryo ID."
     ),
@@ -107,6 +110,7 @@ async def recall_observations(
 
 @tool(
     name="recall_context",
+    mutates=False,
     description=(
         "Get a full snapshot of accumulated knowledge: campaigns, learnings, "
         "expectations, watchpoints, and open questions. Use this to get "
@@ -133,6 +137,7 @@ async def recall_context(
 
 @tool(
     name="read_notebook",
+    mutates=False,
     description=(
         "Read the shared lab notebook: what people and you have written on sessions and "
         "projects (lines, findings, questions, session summaries, saved marks). Use it "

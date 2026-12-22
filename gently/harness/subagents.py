@@ -57,7 +57,7 @@ class Role:
     effort: str = "medium"
     max_turns: int = 8  # model calls; the last one must answer
     max_tokens: int = 200_000  # input + output over the whole run
-    hardware: bool = False  # may it call tools that need the microscope
+    acts: bool = False  # may it call tools that change anything (ToolDefinition.mutates)
 
 
 _READ_TOOLS = (
@@ -135,6 +135,24 @@ agent decides and acts; you do not.""",
     max_turns=5,
     max_tokens=80_000,
 )
+
+OPEN_WHEN = (
+    "open: a subagent you define. You write its instructions; it gets every tool that "
+    "only reads (records, images, plans, notes, the lab's memory, the literature). For a "
+    "job no other role fits."
+)
+
+
+def open_role(instructions: str, registry) -> Role:
+    """A role the main agent wrote for one job. What it may do is not the
+    agent's to write: every tool that only reads, and nothing else."""
+    return Role(
+        name="open",
+        when=OPEN_WHEN,
+        system=_COMMON + "\n" + instructions.strip(),
+        tools=tuple(sorted(td.name for td in registry.list_all() if not td.mutates)),
+    )
+
 
 ROLES: dict[str, Role] = {r.name: r for r in (LOOK, WATCH)}
 
@@ -295,11 +313,7 @@ async def run_subagent(
                 if getattr(block, "type", None) != "tool_use":
                     continue
                 td = registry.get(block.name)
-                refused = (
-                    block.name not in allowed
-                    or td is None
-                    or (td.requires_microscope and not role.hardware)
-                )
+                refused = block.name not in allowed or td is None or (td.mutates and not role.acts)
                 t0 = time.time()
                 if refused:
                     result: Any = f"'{block.name}' is not available to the {role.name} subagent."

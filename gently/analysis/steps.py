@@ -457,12 +457,14 @@ class VLMStep(AnalysisStep):
             response = await asyncio.to_thread(
                 lambda: client.messages.create(
                     model=self.model,
-                    max_tokens=self.max_tokens,
+                    # The model's thinking counts toward the cap.
+                    max_tokens=self.max_tokens + 2000,
+                    output_config={"effort": "medium"},
                     messages=[{"role": "user", "content": cast(Any, content)}],
                 )
             )
 
-            result_text = cast(Any, response.content[0]).text
+            result_text = "".join(getattr(b, "text", "") for b in response.content)
 
             return AnalysisResult(
                 step_name=self.name,

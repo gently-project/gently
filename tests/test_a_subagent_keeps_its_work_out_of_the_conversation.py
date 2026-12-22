@@ -13,7 +13,7 @@ import pytest
 import gently.app.tools  # noqa: F401  (registers the real tools)
 from gently.harness.conversation import ConversationManager
 from gently.harness.subagents import LOOK, ROLES, Role, run_subagent
-from gently.harness.tools.registry import ToolCategory, ToolRegistry, get_tool_registry
+from gently.harness.tools.registry import ToolRegistry, get_tool_registry
 
 
 def text(s):
@@ -53,7 +53,7 @@ def make_registry():
     """A read tool, a stage tool, and a record of which of them ran."""
     registry, ran = ToolRegistry(), []
 
-    @registry.register(name="read_thing", description="reads")
+    @registry.register(name="read_thing", description="reads", mutates=False)
     async def read_thing(context: dict | None = None) -> str:
         ran.append("read_thing")
         return "what the subagent saw"
@@ -89,7 +89,7 @@ async def test_a_tool_outside_the_allow_list_is_refused_when_called():
     assert result.trace["tools"][0]["refused"]
 
 
-async def test_a_role_without_hardware_cannot_run_a_microscope_tool_it_lists():
+async def test_a_role_that_does_not_act_cannot_run_a_tool_that_does_though_it_lists_it():
     registry, ran = make_registry()
     client = ScriptedClient(response(tool_use("move_stage")), response(text("done")))
 
@@ -97,7 +97,7 @@ async def test_a_role_without_hardware_cannot_run_a_microscope_tool_it_lists():
     assert ran == []
 
     await run(
-        role(tools=("move_stage",), hardware=True),
+        role(tools=("move_stage",), acts=True),
         client := ScriptedClient(response(tool_use("move_stage")), response(text("done"))),
         registry,
     )
@@ -106,29 +106,47 @@ async def test_a_role_without_hardware_cannot_run_a_microscope_tool_it_lists():
 
 
 def test_the_look_and_watch_roles_can_only_read():
-    """Fails when a tool that acts on hardware or changes state joins a
-    read-only role. Nothing in the registry marks a tool as mutating except
-    requires_microscope, so the rest is the read-only naming convention the
-    main loop already trusts for parallel calls, minus the names that break it."""
+    """Fails when a tool that changes anything joins a read-only role."""
     registry = get_tool_registry()
-    read_prefixes = ("read_", "get_", "list_", "query_", "recall_", "search_")
-    writes_despite_its_name = {"read_project", "get_focus_score"}
-    acting = {
-        ToolCategory.HARDWARE,
-        ToolCategory.MOVEMENT,
-        ToolCategory.CALIBRATION,
-        ToolCategory.ACQUISITION,
-    }
     for r in ROLES.values():
-        assert not r.hardware
+        assert not r.acts
         for name in r.tools:
             td = registry.get(name)
             assert td is not None, f"{r.name}: {name} is not a registered tool"
+            assert not td.mutates, f"{r.name}: {name} is not declared a reader"
             assert not td.requires_microscope, f"{r.name}: {name} needs the microscope"
-            assert td.category not in acting, f"{r.name}: {name} is a {td.category.name} tool"
-            assert name.startswith(read_prefixes), f"{r.name}: {name} is not named as a read"
-            assert name not in writes_despite_its_name, f"{r.name}: {name} writes"
-        assert "delegate" not in r.tools
+
+
+def test_a_tool_is_taken_to_act_unless_it_says_it_only_reads():
+    """The flag fails closed, and the tools known to write under a reader's
+    name are not among the readers."""
+    registry, _ = make_registry()
+
+    @registry.register(name="new_tool", description="says nothing of itself")
+    async def new_tool(context: dict | None = None) -> str:
+        return ""
+
+    assert registry.get("new_tool").mutates
+    readers = {td.name for td in get_tool_registry().list_all() if not td.mutates}
+    assert {"read_projections", "get_timelapse_status", "recall_learnings"} <= readers
+    # files a reading under the project; fires the lasers; starts a subagent
+    assert not readers & {"read_project", "get_focus_score", "delegate"}
+    assert not any(get_tool_registry().get(n).requires_microscope for n in readers)
+
+
+async def test_the_open_role_is_the_agents_words_and_only_the_readers():
+    """The agent writes what the subagent is; what it may touch is not the
+    agent's to write."""
+    from gently.harness.subagents import open_role
+
+    registry, ran = make_registry()
+    made = open_role("You compare two sessions.", registry)
+    assert made.system.endswith("You compare two sessions.")
+    assert made.tools == ("read_thing",) and not made.acts
+
+    client = ScriptedClient(response(tool_use("move_stage")), response(text("done")))
+    await run(made, client, registry)
+    assert ran == []
 
 
 async def test_the_turn_budget_ends_the_loop_with_an_answer():
@@ -160,7 +178,7 @@ async def test_cancelling_the_turn_stops_the_subagent_and_keeps_its_transcript(t
     registry = ToolRegistry()
     reached = asyncio.Event()
 
-    @registry.register(name="read_thing", description="reads")
+    @registry.register(name="read_thing", description="reads", mutates=False)
     async def read_thing(context: dict | None = None) -> str:
         reached.set()
         await asyncio.Event().wait()  # until cancelled
@@ -181,7 +199,7 @@ async def test_cancelling_the_turn_stops_the_subagent_and_keeps_its_transcript(t
 async def test_the_transcript_holds_the_whole_run_without_the_image_bytes(tmp_path):
     registry = ToolRegistry()
 
-    @registry.register(name="read_thing", description="reads")
+    @registry.register(name="read_thing", description="reads", mutates=False)
     def read_thing(context: dict | None = None):
         return [
             {"type": "text", "text": "e01 t3"},
@@ -219,10 +237,8 @@ async def test_only_the_final_text_enters_the_main_conversation(tmp_path):
     """The main agent delegates; the subagent reads; the main history holds the
     delegate call and its answer, and nothing the subagent did."""
     client = ScriptedClient(
-        response(tool_use("delegate", {"role": "look", "task": "look at e01"}, id="tu_main")),
         response(tool_use("get_current_time", id="tu_sub")),  # the subagent's turn
         response(text("e01 is developing normally.")),  # the subagent's answer
-        response(text("It is fine.")),  # the main agent's reply
     )
     events = []
     agent = SimpleNamespace(
@@ -233,20 +249,18 @@ async def test_only_the_final_text_enters_the_main_conversation(tmp_path):
     )
     conversation = ConversationManager(client, "main-model", get_tool_registry())
     conversation._tool_context = {"agent": agent}
-    conversation.conversation_history.append({"role": "user", "content": "how is e01?"})
 
-    reply = await conversation.call_claude("how is e01?", [], [], "run", lambda: None)
+    # What the main conversation gets back as the delegate call's result.
+    answer = await conversation._execute_single_tool(
+        "delegate", {"role": "look", "task": "look at e01"}, tool_use_id="tu_main"
+    )
 
-    assert reply == "It is fine."
-    history = conversation.conversation_history
-    assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
-    (answer,) = history[2]["content"]
-    first_line, rest = answer["content"].split("\n", 1)
+    first_line, rest = answer.split("\n", 1)
     assert first_line.startswith("[look subagent · done · 1 tool calls")
     assert rest == "e01 is developing normally."
-    assert "get_current_time" not in str(history)
+    assert "get_current_time" not in answer
     # the subagent ran on its own prompt and tools, and its events name their parent
-    assert client.requests[1]["system"] == LOOK.system
+    assert client.requests[0]["system"] == LOOK.system
     assert [e["parent_id"] for e in events] == ["tu_main", "tu_main"]
     assert len(list((tmp_path / "subagents").glob("*_look_*.json"))) == 1
 

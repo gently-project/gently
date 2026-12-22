@@ -13,6 +13,7 @@ from gently.harness.tools.registry import ToolCategory, ToolExample, tool
 
 @tool(
     name="get_current_time",
+    mutates=False,
     description="""Get the current date and time. Use this when you need to know what time it is
 now, for example when the user says "image until 4pm" or "run for the next 2 hours" and you need
 to calculate durations.""",
@@ -30,6 +31,7 @@ def get_current_time(context: dict) -> str:
 
 @tool(
     name="get_experiment_summary",
+    mutates=False,
     description="""Get a comprehensive summary of the current experiment including all embryos,
 their XY stage positions, calibration status, and imaging history.
 Use this tool when the user asks about embryo locations, experiment status, how many embryos
@@ -54,6 +56,7 @@ def get_experiment_summary(context: dict) -> str:
 
 @tool(
     name="query_embryo_status",
+    mutates=False,
     description="""Query detailed status of a specific embryo including position, calibration data,
 imaging history, and detection results.
 Use this when the user asks about a specific embryo by ID or number (e.g., "how is embryo 3?",
