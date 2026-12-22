@@ -66,6 +66,12 @@ lint:
     {{ run }} pre-commit run --all-files
     {{ run }} mypy .
 
+# The agent's scenario evals, live: needs ANTHROPIC_API_KEY, costs a few dollars, starts the simulated rig itself.
+# `just eval --model claude-opus-5-6`, `--only <name>`, `--list`, `--diff a/results.json b/results.json`.
+[group('check')]
+eval *args:
+    {{ run }} python -m gently.eval.agent_eval {{ args }}
+
 # What a pull request is checked for, in the order that fails fastest.
 [group('check')]
 check: lint test-js test
