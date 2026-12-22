@@ -5,135 +5,10 @@ Tools for session statistics, interaction logging, and experiment comparison.
 """
 
 from gently.harness.tools.helpers import (
-    get_embryo_or_error,
     require_agent,
     require_interaction_logger,
 )
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
-
-
-@tool(
-    name="assess_image_quality",
-    description=(
-        "Assess image quality metrics (focus, brightness, noise) and suggest parameter adjustments"
-    ),
-    category=ToolCategory.ANALYSIS,
-)
-async def assess_image_quality(
-    embryo_id: str | None = None, suggest_parameters: bool = True, context: dict | None = None
-) -> str:
-    """Assess image quality and suggest improvements"""
-    agent, err = require_agent(context)
-    if err:
-        return err
-
-    if embryo_id:
-        embryo, err = get_embryo_or_error(agent, embryo_id)
-        if err:
-            return err
-        if not embryo.recent_images:
-            return f"No images available for {embryo_id}"
-        latest = embryo.recent_images[-1]
-        image_b64 = latest.max_projection_b64
-        source = f"{embryo_id} (timepoint {latest.timepoint})"
-    else:
-        return "Please specify an embryo_id"
-
-    quality_prompt = """Assess the image quality of this microscopy image.
-
-Evaluate the following aspects (rate each as GOOD, ACCEPTABLE, or POOR):
-
-1. FOCUS: Is the specimen in sharp focus? Look for:
-   - Clear cell boundaries
-   - Sharp edges
-   - No blur or haze
-
-2. BRIGHTNESS: Is the illumination appropriate?
-   - Too dim: important features not visible
-   - Too bright: saturation/clipping
-   - Good: full dynamic range used
-
-3. CONTRAST: Can you distinguish structures?
-   - Cell membranes visible?
-   - Internal structures visible?
-
-4. NOISE: Is the image noisy?
-   - Grainy appearance?
-   - Speckles or artifacts?
-
-5. FIELD OF VIEW: Is the embryo well-positioned?
-   - Centered in frame?
-   - Full embryo visible?
-
-Respond in this format:
-FOCUS: [GOOD/ACCEPTABLE/POOR] - [brief reason]
-BRIGHTNESS: [GOOD/ACCEPTABLE/POOR] - [brief reason]
-CONTRAST: [GOOD/ACCEPTABLE/POOR] - [brief reason]
-NOISE: [GOOD/ACCEPTABLE/POOR] - [brief reason]
-FIELD_OF_VIEW: [GOOD/ACCEPTABLE/POOR] - [brief reason]
-OVERALL: [GOOD/ACCEPTABLE/POOR]
-
-SUGGESTIONS: [List specific parameter adjustments if any aspect is POOR]"""
-
-    try:
-        response = agent.claude.messages.create(
-            model=agent.model,
-            max_tokens=4000,
-            output_config={"effort": "medium"},
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": quality_prompt},
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": image_b64,
-                            },
-                        },
-                    ],
-                }
-            ],
-        )
-
-        assessment = "".join(getattr(b, "text", "") for b in response.content)
-
-        lines = [
-            f"Image Quality Assessment for {source}:",
-            "",
-            assessment,
-        ]
-
-        if suggest_parameters:
-            suggestions = []
-            assessment_lower = assessment.lower()
-
-            if "focus" in assessment_lower and "poor" in assessment_lower:
-                suggestions.append("- Consider re-running piezo-galvo calibration")
-                suggestions.append("- Check if embryo has moved out of focus plane")
-
-            if "brightness" in assessment_lower and "poor" in assessment_lower:
-                if "dim" in assessment_lower or "dark" in assessment_lower:
-                    suggestions.append("- Increase exposure_ms (current -> +50%)")
-                    suggestions.append("- Check laser power settings")
-                elif "bright" in assessment_lower or "saturated" in assessment_lower:
-                    suggestions.append("- Decrease exposure_ms (current -> -30%)")
-
-            if "noise" in assessment_lower and "poor" in assessment_lower:
-                suggestions.append("- Increase exposure_ms to improve signal-to-noise")
-                suggestions.append("- Consider averaging multiple frames")
-
-            if suggestions:
-                lines.append("")
-                lines.append("Parameter Suggestions:")
-                lines.extend(suggestions)
-
-        return "\n".join(lines)
-
-    except Exception as e:
-        return f"Error assessing quality: {str(e)}"
 
 
 @tool(
@@ -192,22 +67,14 @@ def compare_embryo_development(
 
     lines = ["Embryo Development Comparison:", ""]
 
-    lines.append(
-        f"{'Embryo':<15} {'Timepoints':<12} {'Stage':<15} {'Hatching Est.':<15} {'Status'}"
-    )
-    lines.append("-" * 70)
+    lines.append(f"{'Embryo':<15} {'Timepoints':<12} {'Stage':<15} {'Status'}")
+    lines.append("-" * 55)
+
+    perceiver = getattr(agent, "perceiver", None)
 
     for embryo in embryos:
-        stage = "unknown"
-        hatching_est = "N/A"
-
-        if hasattr(agent, "developmental_tracker") and agent.developmental_tracker:
-            current = agent.developmental_tracker.get_current_stage(embryo.id)
-            if current:
-                stage = current.stage.value
-                if current.predicted_minutes_to_hatching:
-                    hours = current.predicted_minutes_to_hatching / 60
-                    hatching_est = f"~{hours:.1f}h"
+        session = perceiver.get_session(embryo.id) if perceiver else None
+        stage = getattr(session, "current_stage", None) or "unknown"
 
         if embryo.should_skip:
             status = f"skipped ({embryo.skip_reason})"
@@ -216,10 +83,7 @@ def compare_embryo_development(
         else:
             status = "active"
 
-        lines.append(
-            f"{embryo.id:<15} {embryo.timepoints_acquired:<12} {stage:<15}"
-            f" {hatching_est:<15} {status}"
-        )
+        lines.append(f"{embryo.id:<15} {embryo.timepoints_acquired:<12} {stage:<15} {status}")
 
     active = sum(1 for e in embryos if not e.should_skip)
     hatched = sum(1 for e in embryos if e.hatching_status and e.hatching_status.get("detected"))

@@ -117,7 +117,7 @@ This design means experimental AI code — perception systems, coding agents, no
 | **Detectors** | list_detectors, add_detector, test_detector | Partial |
 | **Timelapse** | start_adaptive_timelapse, modify_timelapse_embryo | Yes |
 | **Stage & Focus** | move_to_embryo, fine_focus | Yes |
-| **Analysis** | analyze_volume, classify_embryo_stage | No |
+| **Analysis** | get_recent_perceptions, get_stage_history | No |
 | **Experiment** | get_experiment_summary, query_embryo_status | No |
 | **Session** | list_sessions, import_embryos_from_session | No |
 | **Planning** | create_campaign, propose_plan, search_literature | No |
