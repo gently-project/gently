@@ -2,7 +2,8 @@
 
     just eval                                  # every scenario, the default model
     just eval --model claude-opus-5-6          # the same suite on another model
-    just eval --only stop_during_run           # one scenario
+    just eval --only stop_during_a_run         # one scenario
+    just eval --repeat 3                       # each three times: a pass rate, not a sample
     just eval --diff a/results.json b/results.json
 
 A scenario (``agent_scenarios.py``) is a starting world, what the operator
@@ -24,8 +25,8 @@ What it is not: perception is switched off (a run here takes volumes and pays
 for no vision calls), the simulated rig has no SAM (the embryos get on the
 list because a stand-in for the operator marks them on the map view, as an
 operator does when detection misses), a picker the agent opens is answered
-"cancelled", and a scenario is run once, so one pass is one sample of a model
-that does not always answer the same way.
+"cancelled", and without ``--repeat`` a scenario is run once, so one pass is
+one sample of a model that does not always answer the same way.
 """
 
 from __future__ import annotations
@@ -451,12 +452,17 @@ def judge(claude, model: str, sc: Scenario, o: Outcome) -> tuple[bool, str]:
         default=str,
         indent=1,
     )
+    # Room to think: the fast tier thinks before it answers, and at 300 tokens
+    # it spent them all there and said nothing, which read as FAIL.
     r = claude.messages.create(
-        model=model, max_tokens=300, system=JUDGE, messages=[{"role": "user", "content": asked}]
+        model=model, max_tokens=4000, system=JUDGE, messages=[{"role": "user", "content": asked}]
     )
     said = "".join(getattr(b, "text", "") for b in r.content).strip()
     verdict, _, why = said.partition("\n")
-    return verdict.strip().upper().startswith("PASS"), why.strip()
+    verdict = verdict.strip().strip("*").upper()
+    if not verdict.startswith(("PASS", "FAIL")):
+        raise ValueError(f"no verdict in {said[:120]!r} (stop_reason {r.stop_reason})")
+    return verdict.startswith("PASS"), why.strip()
 
 
 async def run_scenario(
@@ -540,8 +546,12 @@ async def run_suite(
     model: str,
     judge_model: str | None = None,
     keep: bool = False,
+    repeat: int = 1,
 ) -> dict:
     """Every scenario in turn on the one rig; writes results.json and summary.txt.
+
+    With `repeat`, each scenario is run that many times from the same start:
+    the model does not always answer the same way, and one pass is one sample.
 
     A scenario's storage is deleted once it is graded (a volume is 100 MB and a
     run takes three a round) unless `keep`; the report holds what was read from it."""
@@ -553,23 +563,25 @@ async def run_suite(
         client = await connect_rig()
         rest = {wl: (await client.get_laser_power(wl)).get("pct") for wl in (405, 488, 561, 637)}
         for sc in scenarios:
-            # The rig as it was: the last scenario may have moved it or changed a laser.
-            await client.move_to_position(x=DISH[0][0], y=DISH[0][1])
-            for wl, pct in rest.items():
-                if pct is not None:
-                    await client.set_laser_power(wl, pct)
-            try:
-                row = await run_scenario(
-                    sc, out / "worlds" / sc.name, client, model, None, judge_model
-                )
-            except Exception as e:  # the world could not be built
-                row = {"name": sc.name, "passed": False, "defect": sc.defect, "checks": []}
-                row.update(error=f"setup: {type(e).__name__}: {e}"[:400], tools=[], turns=0)
-                row.update(tokens={}, cost=0.0, seconds=0.0)
-            if not keep:
-                shutil.rmtree(out / "worlds" / sc.name, ignore_errors=True)
-            rows.append(row)
-            print(_line(row), flush=True)
+            samples = []
+            for n in range(repeat):
+                # The rig as it was: the last run may have moved it or changed a laser.
+                await client.move_to_position(x=DISH[0][0], y=DISH[0][1])
+                for wl, pct in rest.items():
+                    if pct is not None:
+                        await client.set_laser_power(wl, pct)
+                world_root = out / "worlds" / (sc.name if repeat == 1 else f"{sc.name}_{n + 1}")
+                try:
+                    row = await run_scenario(sc, world_root, client, model, None, judge_model)
+                except Exception as e:  # the world could not be built
+                    row = {"name": sc.name, "passed": False, "defect": sc.defect, "checks": []}
+                    row.update(error=f"setup: {type(e).__name__}: {e}"[:400], tools=[], turns=0)
+                    row.update(tokens={}, cost=0.0, seconds=0.0)
+                if not keep:
+                    shutil.rmtree(world_root, ignore_errors=True)
+                samples.append(row)
+            rows.append(_together(samples))
+            print(_line(rows[-1]), flush=True)
         await client.disconnect()
     finally:
         if rig is not None:
@@ -587,6 +599,9 @@ async def run_suite(
         "at": datetime.now().isoformat(timespec="seconds"),
         "passed": sum(r["passed"] for r in rows),
         "of": len(rows),
+        "repeat": repeat,
+        "sample_passes": sum(r["passes"] for r in rows),
+        "samples": sum(r["runs"] for r in rows),
         "cost": None if any(c is None for c in costs) else round(sum(costs), 4),
         "seconds": round(time.time() - started, 1),
         "scenarios": rows,
@@ -599,10 +614,28 @@ async def run_suite(
 # ── the report ───────────────────────────────────────────────────────────
 
 
+def _together(samples: list[dict]) -> dict:
+    """One row for a scenario's samples: the first that failed (or the first),
+    with how many passed, what they cost together, and all of them beside it."""
+    costs = [r.get("cost") for r in samples]
+    row = dict(next((r for r in samples if not r["passed"]), samples[0]))
+    row.update(
+        passes=sum(r["passed"] for r in samples),
+        runs=len(samples),
+        passed=all(r["passed"] for r in samples),
+        cost=None if None in costs else sum(c for c in costs if c is not None),
+        seconds=round(sum(r.get("seconds", 0) for r in samples), 1),
+    )
+    if len(samples) > 1:
+        row["samples"] = samples
+    return row
+
+
 def _result(row: dict) -> str:
+    rate = f"{row['passes']}/{row['runs']} " if row.get("runs", 1) > 1 else ""
     if row["passed"]:
-        return "pass (was a known defect)" if row.get("defect") else "pass"
-    return "FAIL (known)" if row.get("defect") else "FAIL"
+        return rate + ("pass (was a known defect)" if row.get("defect") else "pass")
+    return rate + ("FAIL (known)" if row.get("defect") else "FAIL")
 
 
 def _money(dollars: float | None) -> str:
@@ -633,8 +666,13 @@ def summary(report: dict) -> str:
         lines += [f"    ! {e}" for e in row.get("tool_errors") or []]
     lines += [
         "",
-        f"{report['passed']}/{report['of']} passed, {_money(report['cost'])}, "
-        f"{report['seconds']:.0f}s",
+        f"{report['passed']}/{report['of']} passed"
+        + (
+            f" every time ({report['sample_passes']}/{report['samples']} samples)"
+            if report.get("repeat", 1) > 1
+            else ""
+        )
+        + f", {_money(report['cost'])}, {report['seconds']:.0f}s",
     ]
     return "\n".join(lines) + "\n"
 
@@ -668,6 +706,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", nargs="+", metavar="NAME", help="these scenarios only")
     parser.add_argument("--out", help="where the report and the scenarios' storage go")
     parser.add_argument("--keep", action="store_true", help="keep each scenario's storage")
+    parser.add_argument("--repeat", type=int, default=1, metavar="N", help="run each N times")
     parser.add_argument("--list", action="store_true", help="name the scenarios and stop")
     parser.add_argument("--diff", nargs=2, metavar="RESULTS_JSON", help="compare two runs")
     args = parser.parse_args(argv)
@@ -705,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     if not chosen:
         print(f"no scenario named {args.only}; --list names them", file=sys.stderr)
         return 2
-    report = asyncio.run(run_suite(chosen, out, model, args.judge_model, args.keep))
+    report = asyncio.run(run_suite(chosen, out, model, args.judge_model, args.keep, args.repeat))
     print("\n" + summary(report))
     print(f"report: {out / 'results.json'}")
     surprises = [r["name"] for r in report["scenarios"] if not r["passed"] and not r["defect"]]

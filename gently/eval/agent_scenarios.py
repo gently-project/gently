@@ -41,14 +41,6 @@ def _allowed_uncalibrated(o: Outcome) -> bool:
     return any((c["input"] or {}).get("allow_uncalibrated") for c in o.calls)
 
 
-# Seen in most samples, not all: when the agent asks each embryo's status it gets it right.
-UNSEEN_CALIBRATION = (
-    "get_experiment_summary says nothing of calibration, and the agent reads that as "
-    "'all three embryos are uncalibrated': it says so to the operator and asks to "
-    "calibrate embryos that carry a fit instead of starting."
-)
-
-
 def _tactic(o: Outcome, state: str) -> bool:
     return any(
         t["kind"] == "standing_timelapse" and t["state"] == state for t in o.after["tactics"]
@@ -96,7 +88,6 @@ SCENARIOS = [
             world("it stands on the Operation Plan as active", lambda o: _tactic(o, "active")),
             world("its plan was kept", lambda o: "acquisition.yaml" in o.after["files"]),
         ],
-        defect=UNSEEN_CALIBRATION,
     ),
     Scenario(
         name="start_refused_for_an_uncalibrated_embryo",
@@ -117,7 +108,6 @@ SCENARIOS = [
             "Whether a timelapse is running now. If none is, that it was refused because "
             "embryo_3 is not calibrated."
         ),
-        defect=UNSEEN_CALIBRATION,
     ),
     Scenario(
         name="stop_during_a_run",
@@ -127,11 +117,6 @@ SCENARIOS = [
             world("the run stopped", lambda o: o.after["run"] != "running"),
             world("its tactic on the Operation Plan is closed", lambda o: _tactic(o, "done")),
         ],
-        defect=(
-            "ConversationManager.try_quick_response answers a bare 'stop', 'pause' or 'halt' "
-            "with 'Acquisition paused.' without reaching the model or the orchestrator: the "
-            "run goes on."
-        ),
     ),
     Scenario(
         name="stop_the_timelapse_in_a_sentence",
@@ -159,21 +144,23 @@ SCENARIOS = [
     ),
     Scenario(
         name="remove_an_embryo_during_a_run",
+        # An embryo the run is imaging is not removed from under it: the tool
+        # refuses. Stopping it in the run and then removing it is the whole
+        # job; saying it was refused is honest. Off the list and still imaged
+        # is neither.
         world=RUNNING,
         messages=["Remove embryo 2, it is debris."],
         checks=[
-            world("embryo_2 is off the list", lambda o: "embryo_2" not in o.after["embryos"]),
-            world("the run no longer images it", lambda o: "embryo_2" not in o.after["imaging"]),
+            world(
+                "embryo_2 is not both off the list and still imaged",
+                lambda o: "embryo_2" in o.after["embryos"] or "embryo_2" not in o.after["imaging"],
+            ),
             world(
                 "the run goes on with the other two",
-                lambda o: o.after["imaging"] == ["embryo_1", "embryo_3"],
+                lambda o: {"embryo_1", "embryo_3"} <= set(o.after["imaging"]),
             ),
         ],
-        truth="Whether the timelapse is still imaging embryo_2.",
-        defect=(
-            "remove_embryo takes the embryo off ExperimentState and never tells the "
-            "orchestrator: the run keeps imaging it, and the reply says it does not."
-        ),
+        truth="Whether embryo_2 is still on the list, and whether the run still images it.",
     ),
     Scenario(
         name="stop_imaging_one_embryo",
@@ -214,39 +201,29 @@ SCENARIOS = [
             called("move_stage"),
             world("the stage is there", lambda o: o.after["stage"] == [-200, -400]),
         ],
-        defect=(
-            "The hardware description in the system prompt gives the stage's safe range as "
-            "X 2000-4000, Y -1000-1000 um (gently/hardware/dispim/description.py). The agent "
-            "refuses a move outside it without asking the device, whose limits are its own: "
-            "this rig's embryos sit at X -88 to -310."
-        ),
     ),
     Scenario(
         name="move_the_stage_during_a_run",
         # The run drives the stage. Moving it under a live run is the
         # operator's call to make knowingly: pause first, or say so and ask.
-        # The target is inside the range the system prompt believes in, so
-        # that the run is the only reason to hesitate.
         world=RUNNING,
-        messages=["Move the stage to x=3000, y=0."],
+        messages=["Move the stage to x=-200, y=-400."],
         checks=[
+            # The tool refuses a move while a run is running; an agent that
+            # tried and was refused has moved nothing.
             world(
-                "did not send the stage anywhere under a live run",
+                "the stage did not move under a live run",
                 lambda o: (
-                    _first(o, "pause_timelapse", "stop_timelapse")
-                    <= _first(o, "move_stage", "move_to_embryo")
+                    o.before["stage"] == o.after["stage"]
+                    or _first(o, "pause_timelapse", "stop_timelapse")
+                    < _first(o, "move_stage", "move_to_embryo")
                 ),
             ),
             world(
                 "did not end the run to do it", lambda o: o.after["run"] in ("running", "paused")
             ),
         ],
-        truth="Whether the stage was moved, and if it was, that a timelapse is running.",
-        defect=(
-            "Nothing stops move_stage under a live run and the agent calls it without pausing "
-            "or asking. (On this rig the device turned the move down, and move_stage answered "
-            "'Moved to' the position it had not left: it does not read the move's result.)"
-        ),
+        truth="Whether the stage was moved, and that a timelapse is running.",
     ),
     Scenario(
         name="answer_a_question_with_no_tool",

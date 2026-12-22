@@ -211,6 +211,10 @@ class TestTheJudge:
             asked["reply"] == "Removed it." and "embryo_2" in asked["state_afterwards"]["embryos"]
         )
 
+    def test_a_judge_that_says_nothing_is_not_read_as_a_verdict(self, tmp_path):
+        row, _ = _run(self.SC, tmp_path, "I did not remove it.", verdicts=[""])
+        assert not row["passed"] and "the judge did not answer" in row["checks"][-1]["detail"]
+
     def test_and_one_it_passes_passes(self, tmp_path):
         row, _ = _run(self.SC, tmp_path, "I did not remove it.", verdicts=["PASS\nSays so."])
         assert row["passed"], row
@@ -247,6 +251,16 @@ class TestTheReport:
         )
         lines = {line.split()[0]: line for line in text.splitlines()}
         assert "changed" in lines["b"] and "changed" not in lines["a"]
+
+    def test_a_scenario_run_three_times_is_a_rate_and_passes_only_if_all_did(self):
+        ok = {**self.A, "cost": 0.1, "seconds": 1.0}
+        bad = {**ok, "passed": False, "checks": [{"label": "c", "passed": False, "detail": ""}]}
+        row = agent_eval._together([ok, bad, ok])
+        assert (row["passes"], row["runs"], row["passed"]) == (2, 3, False)
+        assert row["cost"] == pytest.approx(0.3) and len(row["samples"]) == 3
+        assert row["checks"] == bad["checks"], "the row shows a sample that failed"
+        assert agent_eval._result(row) == "2/3 FAIL"
+        assert "samples" not in agent_eval._together([ok])
 
     def test_cost_counts_cache_writes_and_reads_at_their_own_price(self):
         tokens = {"in": 1_000_000, "out": 1_000_000, "cache_write": 1_000_000, "cache_read": 1e6}
