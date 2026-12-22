@@ -21,6 +21,7 @@ from gently.core.coordinates import (
     pixel_to_stage_position,
     stage_to_pixel_position,
 )
+from gently.harness import embryo_removal
 from gently.harness.roles import DEFAULT_ROLE
 from gently.harness.tools.helpers import ctx_get
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
@@ -371,7 +372,6 @@ async def manual_mark_embryos(
         # Reconcile: any marker whose embryo_id matches an existing one
         # updates that embryo (position + role); markers without a matching
         # embryo_id are NEW embryos that get fresh IDs.
-        existing_ids = set(agent.experiment.embryos.keys())
         next_num = _next_embryo_number(agent.experiment)
         added_ids, updated_ids = [], []
         for m in marked:
@@ -401,11 +401,20 @@ async def manual_mark_embryos(
                 )
                 added_ids.append(new_id)
 
-        # Removals: any existing embryo NOT mentioned in marked is dropped.
+        # Removals: a marker that was shown and is not among the marked was
+        # taken off. An embryo that had no marker (a skipped one) could not
+        # have been. Each goes through the door the roster's x uses, so its
+        # folder is set aside and one the run is imaging stays.
         seen_ids = {m.get("embryo_id") for m in marked if m.get("embryo_id")}
-        removed_ids = [eid for eid in existing_ids if eid not in seen_ids and eid not in added_ids]
-        for rid in removed_ids:
-            agent.experiment.embryos.pop(rid, None)
+        removed_ids, kept_notes = [], []
+        for rid in (m["embryo_id"] for m in initial_markers):
+            if rid in seen_ids:
+                continue
+            try:
+                await embryo_removal.remove_embryo(agent, rid, by={"by": "agent"})
+                removed_ids.append(rid)
+            except embryo_removal.RemovalRefused as e:
+                kept_notes.append(str(e))
 
         parts = []
         if added_ids:
@@ -414,6 +423,7 @@ async def manual_mark_embryos(
             parts.append(f"{len(updated_ids)} updated")
         if removed_ids:
             parts.append(f"-{len(removed_ids)} removed: {', '.join(removed_ids)}")
+        parts.extend(kept_notes)
         return "Marking complete. " + ("; ".join(parts) if parts else "no changes.")
 
     except Exception as e:
