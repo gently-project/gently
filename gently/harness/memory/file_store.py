@@ -44,6 +44,7 @@ import yaml
 
 from gently.core.file_store import one_writer
 
+from .acquisition import merge_acquisition
 from .model import (
     Attention,
     BenchSpec,
@@ -1610,6 +1611,10 @@ class FileContextStore:
             local_val = getattr(item.imaging_spec, f.name)
             if local_val is not None:
                 setattr(merged, f.name, local_val)
+        # The acquisition is a plan of its own, not one value: a child that
+        # says only its cadence keeps the parent's slices, powers and ending.
+        if isinstance(parent_spec.acquisition, dict) and isinstance(merged.acquisition, dict):
+            merged.acquisition = merge_acquisition(parent_spec.acquisition, merged.acquisition)
         return merged
 
     # ==================================================================

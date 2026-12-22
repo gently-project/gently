@@ -94,13 +94,13 @@ async def execute_plan_item(
         from dataclasses import asdict as _asdict
 
         from gently.app.orchestration.tactic_executor import start_run_as_tactic
-        from gently.harness.memory.acquisition import effective_acquisition
+        from gently.harness.memory.acquisition import DEFAULT_CADENCE_S, effective_acquisition
 
         # The acquisition the item means, in the pane's shape: an explicit
         # one wins, else the older flat fields.
         structure = dict(effective_acquisition(_asdict(spec)) or {})
         stop_cond = structure.setdefault("stop_condition", spec.stop_condition or "manual")
-        interval = structure.setdefault("cadence_s", spec.interval_s or 120)
+        interval = structure.setdefault("cadence_s", spec.interval_s or DEFAULT_CADENCE_S)
         experiment = getattr(agent, "experiment", None)
         ids = list(embryo_ids or []) or [
             e.id for e in getattr(experiment, "embryos", {}).values() if not e.should_skip
@@ -267,6 +267,7 @@ def try_auto_link_plan_item(
     stop_condition: str,
     interval_seconds: float,
     store=None,
+    condition_value=None,
 ) -> str | None:
     """
     Best-effort auto-link: find a planned imaging item that matches the
@@ -274,7 +275,17 @@ def try_auto_link_plan_item(
 
     Returns the matched item title, or None.
     """
+    from dataclasses import asdict
+
+    from gently.harness.memory.acquisition import effective_acquisition, stop_spec_from_words
     from gently.harness.memory.model import PlanItemStatus
+
+    # Like with like: the run's ending and the item's, both as spec strings.
+    # A start may say its count or hours apart from the word.
+    if condition_value is not None and stop_condition in ("timepoints", "duration"):
+        unit = "h" if stop_condition == "duration" else ""
+        stop_condition = f"{stop_condition}:{float(condition_value):g}{unit}"
+    ran_stop = (stop_spec_from_words(stop_condition) or stop_condition).lower()
 
     try:
         campaigns = cs.get_root_campaigns()
@@ -297,14 +308,18 @@ def try_auto_link_plan_item(
             if not spec:
                 continue
 
-            # Match on stop_condition (exact) and interval_s (within 20%)
-            if spec.stop_condition and spec.stop_condition.lower() != stop_condition.lower():
+            # Match on the ending (exact) and the cadence (within 20%), read
+            # as the run would read them: the item's acquisition over its
+            # flat fields. Words with no spec are compared as written.
+            acq = effective_acquisition(asdict(spec)) or {}
+            stop = str(acq.get("stop_condition") or spec.stop_condition or "")
+            if stop and stop.lower() != ran_stop:
                 continue
-            if spec.interval_s:
-                ratio = interval_seconds / spec.interval_s
+            if acq.get("cadence_s"):
+                ratio = interval_seconds / float(acq["cadence_s"])
                 if ratio < 0.8 or ratio > 1.2:
                     continue
-            elif not spec.stop_condition:
+            elif not stop:
                 # Neither matches — skip
                 continue
 
