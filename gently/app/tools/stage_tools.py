@@ -18,6 +18,7 @@ This only moves XY - piezo/galvo are controlled separately during acquisition. M
 takes ~0.5 seconds.""",
     category=ToolCategory.MOVEMENT,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Go to embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample("Move to embryo 3", {"embryo_id": "embryo_3"}),
@@ -92,6 +93,7 @@ Use when user wants to move to arbitrary coordinates (e.g., "move to x=1000, y=5
 For moving to a specific embryo, use move_to_embryo instead.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Move to x=1000, y=500", {"x": 1000, "y": 500}),
         ToolExample("Move stage to coordinates 1200, -600", {"x": 1200, "y": -600}),
@@ -105,7 +107,9 @@ async def move_stage(x: float, y: float, context: dict | None = None) -> str:
         return "Error: No microscope client connected"
 
     try:
-        await client.move_to_position(x=x, y=y)
+        moved = await client.move_to_position(x=x, y=y)
+        if isinstance(moved, dict) and moved.get("success") is False:
+            return f"Error: the stage did not get there: {moved.get('error') or 'no reason given'}"
         pos = await client.get_stage_position()
         return f"Moved to X={pos[0]:.1f} \u00b5m, Y={pos[1]:.1f} \u00b5m"
 

@@ -44,6 +44,7 @@ drift tracking and future reference. Returns the optimal piezo position and fit 
 Higher R² indicates more reliable focus detection.""",
     category=ToolCategory.CALIBRATION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Focus at current position", {}),
         ToolExample("Fine focus with gradient algorithm", {"algorithm": "gradient"}),
@@ -230,6 +231,7 @@ If piezo_position is not specified, uses CURRENT position (preserves focus after
 Algorithm options: 'fft_bandpass' (default), 'gradient', 'volath', 'variance'.""",
     category=ToolCategory.ANALYSIS,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Check focus quality", {}),
         ToolExample("Get gradient focus score", {"algorithm": "gradient"}),

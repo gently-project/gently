@@ -200,7 +200,8 @@ def create_router(server) -> APIRouter:
             try:
                 async with client.messages.stream(
                     model=CHAT_MODEL,
-                    max_tokens=2048,
+                    max_tokens=8000,
+                    output_config={"effort": "medium"},
                     system=[
                         {
                             "type": "text",

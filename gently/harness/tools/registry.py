@@ -25,6 +25,8 @@ from typing import (
     get_type_hints,
 )
 
+from gently.harness import run_gate
+
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +85,8 @@ class ToolDefinition:
     parameters: list[ToolParameter] = field(default_factory=list)
     category: ToolCategory = ToolCategory.UTILITY
     requires_microscope: bool = False
+    # Moves or fires something a run in progress is using: refused while one is going.
+    takes_instrument: bool = False
     is_async: bool = False
     tags: list[str] = field(default_factory=list)
     examples: list[ToolExample] = field(default_factory=list)
@@ -299,6 +303,7 @@ class ToolRegistry:
         description: str | None = None,
         category: ToolCategory = ToolCategory.UTILITY,
         requires_microscope: bool = False,
+        takes_instrument: bool = False,
         tags: list[str] | None = None,
         parameters: list[ToolParameter] | None = None,
         examples: list[ToolExample] | None = None,
@@ -329,6 +334,8 @@ class ToolRegistry:
             Tool category for filtering
         requires_microscope : bool
             Whether tool requires microscope connection
+        takes_instrument : bool
+            Whether the tool moves or fires hardware a run in progress is using
         tags : list of str, optional
             Additional tags for filtering
         parameters : list of ToolParameter, optional
@@ -352,6 +359,7 @@ class ToolRegistry:
                 parameters=tool_params,
                 category=category,
                 requires_microscope=requires_microscope,
+                takes_instrument=takes_instrument,
                 is_async=asyncio.iscoroutinefunction(func),
                 tags=tags or [],
                 examples=examples or [],
@@ -504,6 +512,14 @@ class ToolRegistry:
             if client is None:
                 return "Error: Not connected to microscope server. Start the server and reconnect."
 
+        # While a run is going the instrument is its own. The operator may take
+        # it (the page asks first, and a route says by="operator"); the agent
+        # may not.
+        by_operator = isinstance(exec_context, dict) and exec_context.get("by") == "operator"
+        if tool.takes_instrument and not by_operator and run_gate.run_is_going(_agent):
+            logger.info("Refused '%s': a run is going", tool_name)
+            return run_gate.refusal(tool_name)
+
         start_time = time.time()
 
         try:
@@ -568,6 +584,7 @@ def tool(
     description: str | None = None,
     category: ToolCategory = ToolCategory.UTILITY,
     requires_microscope: bool = False,
+    takes_instrument: bool = False,
     tags: list[str] | None = None,
     examples: list[ToolExample] | None = None,
 ) -> Callable:
@@ -592,6 +609,7 @@ def tool(
         description=description,
         category=category,
         requires_microscope=requires_microscope,
+        takes_instrument=takes_instrument,
         tags=tags,
         examples=examples,
     )

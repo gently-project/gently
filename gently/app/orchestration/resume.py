@@ -23,6 +23,8 @@ import logging
 from collections import Counter
 from typing import Any
 
+from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
+
 logger = logging.getLogger(__name__)
 
 
@@ -113,9 +115,9 @@ def _plan_from_checkpoint(store: Any, session_id: str) -> dict[str, Any] | None:
     default = Counter(specs.values()).most_common(1)[0][0] if specs else "manual"
     overrides = {eid: spec for eid, spec in specs.items() if spec != default} or None
     try:
-        interval = float(doc.get("base_interval_seconds") or 120.0)
+        interval = float(doc.get("base_interval_seconds") or DEFAULT_CADENCE_S)
     except (TypeError, ValueError):
-        interval = 120.0
+        interval = DEFAULT_CADENCE_S
     params = None
     try:
         params = store.get_acquisition_params(session_id)

@@ -306,10 +306,11 @@ async def _extract_with_llm(
         api_response = await asyncio.to_thread(
             claude_client.messages.create,
             model=settings.models.medium,
-            max_tokens=2048,
+            max_tokens=6000,
+            output_config={"effort": "medium"},
             messages=[{"role": "user", "content": prompt}],
         )
-        text = api_response.content[0].text.strip()
+        text = "".join(getattr(b, "text", "") for b in api_response.content).strip()
 
         # Parse JSON (handle markdown code blocks)
         if text.startswith("```"):

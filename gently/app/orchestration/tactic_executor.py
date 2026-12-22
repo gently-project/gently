@@ -19,6 +19,7 @@ import logging
 from datetime import datetime
 
 from gently.app.orchestration.role_scope import resolve_scope_embryos
+from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,24 @@ def _roster(agent) -> list[dict]:
     for eid, emb in embryos.items():
         roster.append({"embryo_id": eid, "role": getattr(emb, "role", "unassigned")})
     return roster
+
+
+def embryo_changes(structure: dict) -> dict:
+    """The per-embryo settings a plan's SPIM channel asks for, as the changes
+    ``ExperimentState.set_params`` takes. Only what the plan says."""
+    changes: dict = {}
+    if structure.get("num_slices") is not None:
+        changes["num_slices"] = int(structure["num_slices"])
+    if structure.get("exposure_ms") is not None:
+        changes["exposure_ms"] = float(structure["exposure_ms"])
+    # The plan's per-line powers, saved as {"488": 4.0}. Out-of-range values
+    # are refused by the device layer at the first volume.
+    powers = structure.get("laser_powers")
+    if isinstance(powers, dict):
+        for wl, pct in powers.items():
+            if pct is not None:
+                changes[f"laser_power_{int(wl)}_pct"] = float(pct)
+    return changes
 
 
 # Why an embryo's setting changed, by who started the run.
@@ -58,18 +77,7 @@ async def _apply_plan_settings(
             raise RuntimeError(f"laser preset {preset!r} failed: {exc}") from exc
     experiment = getattr(agent, "experiment", None)
     embryos = getattr(experiment, "embryos", None) or {}
-    changes: dict = {}
-    if structure.get("num_slices") is not None:
-        changes["num_slices"] = int(structure["num_slices"])
-    if structure.get("exposure_ms") is not None:
-        changes["exposure_ms"] = float(structure["exposure_ms"])
-    # The plan's per-line powers, saved as {"488": 4.0}. Out-of-range values
-    # are refused by the device layer at the first volume.
-    powers = structure.get("laser_powers")
-    if isinstance(powers, dict):
-        for wl, pct in powers.items():
-            if pct is not None:
-                changes[f"laser_power_{int(wl)}_pct"] = float(pct)
+    changes = embryo_changes(structure)
     set_params = getattr(experiment, "set_params", None)
     for eid in embryo_ids:
         if eid not in embryos or not changes:
@@ -276,7 +284,9 @@ async def execute_tactic(
     message = ""
     try:
         if kind == "standing_timelapse":
-            interval = _num(structure.get("cadence_s"), _num(structure.get("interval"), 120.0))
+            interval = _num(
+                structure.get("cadence_s"), _num(structure.get("interval"), DEFAULT_CADENCE_S)
+            )
             # The whole plan, not just its cadence. A saved plan that lost its
             # channels and endings on the way to the orchestrator would run as
             # something other than what its sentence says.

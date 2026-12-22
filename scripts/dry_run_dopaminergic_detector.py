@@ -24,7 +24,7 @@ import tifffile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gently.app.detectors.dopaminergic_signal import DopaminergicSignalDetector  # noqa: E402
+from gently_perception.detectors.dopaminergic_signal import DopaminergicSignalDetector  # noqa: E402
 
 SESSION = Path(r"D:/Gently3/sessions/20260522_1801_unnamed_ec5ea7ba")
 

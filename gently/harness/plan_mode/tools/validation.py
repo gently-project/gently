@@ -5,8 +5,10 @@ Validates hardware limits, stage consistency, duration estimates,
 detector validity, missing controls, dependency cycles, and completeness.
 """
 
+import dataclasses
 import logging
 
+from ...memory.acquisition import effective_acquisition
 from ...tools.registry import ToolCategory, ToolExample, tool
 
 logger = logging.getLogger(__name__)
@@ -182,6 +184,9 @@ async def validate_plan(
     if not items:
         return f"Campaign '{campaign.description}' has no plan items to validate."
 
+    # The orchestrator's own reading of an ending (app layer, so imported here).
+    from gently.app.orchestration.timelapse_models import StopCondition, stop_endings
+
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -286,15 +291,32 @@ async def validate_plan(
                             f"Available: {', '.join(sorted(valid_detectors))}"
                         )
 
+            # What the item would run: its acquisition in the pane's shape
+            # laid over its flat fields, as the start reads it.
+            acq = effective_acquisition(dataclasses.asdict(spec)) or {}
+
+            # An ending the run does not have is refused at the start; said
+            # here, while it is still a plan.
+            stop = acq.get("stop_condition") or spec.stop_condition
+            if stop:
+                try:
+                    StopCondition.parse(str(stop))
+                except ValueError:
+                    errors.append(
+                        f"{label}: stop_condition '{spec.stop_condition or stop}' is not an "
+                        f"ending a run has, and the run would be refused. "
+                        f"The endings there are: {stop_endings()}"
+                    )
+
             # Completeness — key fields for imaging items
             missing_fields = []
             if not spec.strain:
                 missing_fields.append("strain")
-            if not spec.num_slices:
+            if not acq.get("num_slices") and acq.get("volumes") is not False:
                 missing_fields.append("num_slices")
-            if not spec.interval_s:
+            if not acq.get("cadence_s"):
                 missing_fields.append("interval_s")
-            if not spec.stop_condition and not spec.target_window:
+            if not stop and not spec.target_window:
                 missing_fields.append("stop_condition or target_window")
             if missing_fields:
                 warnings.append(

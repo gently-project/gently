@@ -134,7 +134,7 @@ PLAIN_STRUCTURE = {
     "laser_powers": {"488": 3.0},
     "bf": None,
     "volumes": True,
-    "sides": ["A"],
+    "sides": None,  # side A, left unsaid; the route used to write ["A"] here
     "stop_conditions": None,
 }
 PANE = ("operator", "Start on the Acquisition pane")
@@ -151,7 +151,6 @@ def test_a_volumes_run(tmp_path):
             "base_interval_seconds": 120.0,
             "condition_value": None,
             "laser_config": "488 only",
-            "sides": ["A"],
         }
     ]
     assert rig.lasers() == ["488 only"]
@@ -180,7 +179,7 @@ def test_a_volumes_run(tmp_path):
         "kind": "standing_timelapse",
         "state": "active",
         "scope": {"mode": "embryos", "embryo_ids": BOTH},
-        # The structure the session keeps, whole: slices, exposure and sides too.
+        # The structure the session keeps, whole: slices and exposure too, and sides.
         "structure": PLAIN_STRUCTURE,
         "rationale": "Started from the Operate Run step.",
         "live_bind": ["cadence"],
@@ -224,7 +223,6 @@ def test_a_start_that_names_no_embryos_and_no_settings(tmp_path):
             "stop_condition": "manual",
             "base_interval_seconds": 60.0,
             "condition_value": None,
-            "sides": ["A"],
         }
     ]
     assert rig.lasers() == []
@@ -326,7 +324,7 @@ def test_a_brightfield_only_run(tmp_path):
         "laser_powers": None,
         "bf": BF_KEPT,
         "volumes": False,
-        "sides": ["A"],
+        "sides": None,
         "stop_conditions": None,
         "embryo_ids": BOTH,
         "mode": "adaptive",
@@ -376,7 +374,6 @@ def test_an_embryo_with_its_own_ending_and_an_overview_beside_the_volumes(tmp_pa
             "condition_value": None,
             "bf": bf,
             "stop_conditions": {"embryo_2": "timepoints:5"},
-            "sides": ["A"],
         }
     ]
     assert rig.kept["stop_conditions"] == {"embryo_2": "timepoints:5"} and rig.kept["bf"] == bf

@@ -101,7 +101,7 @@ class TestSerializeMessages:
         """Objects with model_dump() (Pydantic) should be converted."""
 
         class FakeBlock:
-            def model_dump(self):
+            def model_dump(self, **kwargs):
                 return {"type": "text", "text": "from pydantic"}
 
         msgs = [{"role": "assistant", "content": [FakeBlock()]}]

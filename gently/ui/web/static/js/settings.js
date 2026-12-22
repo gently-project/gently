@@ -122,7 +122,12 @@ const SettingsTab = (function () {
             return `<div class="settings-input-row"><input type="number" class="settings-input" id="${id}" data-set="${esc(s.key)}" ${attrs}${step} value="${esc(v)}">${unit}</div>`;
         }
         if (s.type === 'text') {
-            return `<div class="settings-input-row"><input type="text" class="settings-input settings-input-wide" id="${id}" data-set="${esc(s.key)}" value="${esc(v)}"></div>`;
+            // A text setting with choices suggests them and still takes anything typed.
+            const list = s.choices ? ` list="${id}-list"` : '';
+            const options = s.choices
+                ? `<datalist id="${id}-list">${s.choices.map(c => `<option value="${esc(c.value)}">`).join('')}</datalist>`
+                : '';
+            return `<div class="settings-input-row"><input type="text" class="settings-input settings-input-wide" id="${id}" data-set="${esc(s.key)}"${list} value="${esc(v)}">${options}</div>`;
         }
         if (s.type === 'readonly') {
             return `<div class="settings-readonly">${esc(v == null ? '—' : v)}</div>`;

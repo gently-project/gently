@@ -97,7 +97,6 @@ def test_timelapse_start_calls_start_with_correct_args():
         stop_condition="timepoints",
         base_interval_seconds=60.0,
         condition_value=10,
-        sides=["A"],  # said, where it used to be left to the orchestrator's default
     )
 
 
