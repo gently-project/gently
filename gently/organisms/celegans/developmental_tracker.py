@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Any, cast
 
 import anthropic
-from anthropic.types import MessageParam, TextBlock
+from anthropic.types import MessageParam
 
 from ...settings import settings
 
@@ -291,11 +291,14 @@ class DevelopmentalTracker:
             messages: list[MessageParam] = [{"role": "user", "content": cast(Any, content)}]
             response = self.claude.messages.create(
                 model=self.model,
-                max_tokens=500,
+                max_tokens=4000,
+                output_config={"effort": "medium"},
                 messages=messages,
             )
 
-            result = self._parse_classification(cast(TextBlock, response.content[0]).text)
+            result = self._parse_classification(
+                "".join(getattr(b, "text", "") for b in response.content)
+            )
             result.timepoint = timepoint
 
             # Calculate time to hatching

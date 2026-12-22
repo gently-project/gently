@@ -25,6 +25,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from gently.settings import ModelSettings
+
 # How far a setting reaches.
 BROWSER = "browser"  # this browser only (localStorage)
 RIG = "rig"  # this microscope, whoever is looking
@@ -92,7 +94,9 @@ class Setting:
     #   "launch:<key>"   config/launch.local.json
     #   ""               nowhere here: readonly, link and custom
     store: str = ""
-    choices: tuple[tuple[Any, str], ...] = ()
+    choices: tuple[tuple[Any, str], ...] = ()  # on a text setting: what it suggests
+    # text: what a typed value must match in full. Empty is anything.
+    pattern: str = ""
     min: float | None = None
     max: float | None = None
     step: float | None = None
@@ -109,6 +113,11 @@ class Setting:
 
 
 _JS = "gently/ui/web/static/js"
+
+# A model setting suggests the ids gently is written for and takes any other
+# Claude id typed in: a new model must not wait for a release of gently.
+_MODELS = tuple((m, m) for m in ModelSettings.KNOWN)
+_MODEL_ID = r"claude-[a-z0-9][a-z0-9.-]*"
 
 SETTINGS: list[Setting] = [
     # ── Views ────────────────────────────────────────────────────────────
@@ -617,33 +626,80 @@ SETTINGS: list[Setting] = [
     Setting(
         key="assistant.model.main",
         label="Planning and tools",
+        help="The conversation with the assistant. It must be a model that takes system "
+        "messages mid-conversation: Opus 5.5 or 5.6, Sonnet 5.5 or 5.6, Haiku 5.5, Fable. "
+        "Opus 5.6 needs 30-day data retention on the organisation.",
         category="assistant",
         group="Models",
-        type="readonly",
+        type="text",
         reach=RIG,
         applies=RESTART,
+        store="env:GENTLY_MODEL_MAIN",
         source="models.main",
+        choices=_MODELS,
+        pattern=_MODEL_ID,
+        readers=(("gently/app/agent.py", "settings.models.main"),),
     ),
     Setting(
         key="assistant.model.perception",
         label="Looking at images, and chat",
+        help="Each timepoint of a run is read with this one.",
         category="assistant",
         group="Models",
-        type="readonly",
+        type="text",
         reach=RIG,
         applies=RESTART,
+        store="env:GENTLY_MODEL_PERCEPTION",
         source="models.perception",
+        choices=_MODELS,
+        pattern=_MODEL_ID,
+        readers=(("gently/app/orchestration/timelapse.py", "settings.models.perception"),),
     ),
     Setting(
         key="assistant.model.fast",
         label="Quick checks",
-        help="The blank-image and hatching checks.",
+        help="The blank-image and hatching checks, the context summary and a session's name.",
         category="assistant",
         group="Models",
-        type="readonly",
+        type="text",
         reach=RIG,
         applies=RESTART,
+        store="env:GENTLY_MODEL_FAST",
         source="models.fast",
+        choices=_MODELS,
+        pattern=_MODEL_ID,
+        readers=(("gently/app/orchestration/timelapse.py", "settings.models.fast"),),
+    ),
+    Setting(
+        key="assistant.model.medium",
+        label="Onboarding summaries",
+        category="assistant",
+        group="Models",
+        type="text",
+        reach=RIG,
+        applies=RESTART,
+        store="env:GENTLY_MODEL_MEDIUM",
+        source="models.medium",
+        choices=_MODELS,
+        pattern=_MODEL_ID,
+        readers=(("gently/harness/memory/onboarding.py", "settings.models.medium"),),
+    ),
+    Setting(
+        key="assistant.model.fallback",
+        label="When the main model cannot be used",
+        help="What the conversation runs on if the organisation keeps no data and the main "
+        "model needs it kept. While this is set, the API also retries a turn the main model "
+        "declines.",
+        category="assistant",
+        group="Models",
+        type="text",
+        reach=RIG,
+        applies=RESTART,
+        store="env:GENTLY_MODEL_REFUSAL_FALLBACK",
+        source="models.refusal_fallback",
+        choices=_MODELS,
+        pattern=_MODEL_ID,
+        readers=(("gently/harness/conversation.py", "settings.models.refusal_fallback"),),
     ),
     Setting(
         key="assistant.panel",
@@ -895,6 +951,8 @@ def schema(
         }
         if s.choices:
             item["choices"] = [{"value": v, "label": lab} for v, lab in s.choices]
+        if s.pattern:
+            item["pattern"] = s.pattern
         for name in ("min", "max", "step"):
             if getattr(s, name) is not None:
                 item[name] = getattr(s, name)

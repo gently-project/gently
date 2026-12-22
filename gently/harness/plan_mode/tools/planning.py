@@ -128,7 +128,7 @@ async def create_campaign(
                     "num_slices": 80,
                     "exposure_ms": 10.0,
                     "interval_s": 180,
-                    "stop_condition": "pretzel",
+                    "stop_condition": "hatching",
                     "num_embryos": 4,
                     "success_criteria": "Nerve ring visible in ≥3/4 embryos",
                 },
@@ -1499,7 +1499,7 @@ async def restore_plan_version(
         version_id = match["version_id"]
 
     try:
-        new_campaign_id = store.restore_plan_snapshot(version_id)
+        restored_id = store.restore_plan_snapshot(version_id)
     except ValueError as e:
         return str(e)
 
@@ -1507,6 +1507,6 @@ async def restore_plan_version(
     v_label = f"v{snapshot['version_number']}" if snapshot else version_id
     return (
         f"Restored plan to {v_label}. "
-        f"New campaign ID: {new_campaign_id} "
+        f"Campaign {restored_id} keeps its ID, and its items theirs "
         f"(previous state was auto-saved before restoring)"
     )

@@ -8,6 +8,7 @@ prefixed with GENTLY_ (e.g., GENTLY_VIZ_PORT=9090).
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 
 def _env(key: str, default):
@@ -71,34 +72,45 @@ class NetworkSettings:
 class ModelSettings:
     """Claude model identifiers — the single source of truth for every tier.
 
-    Tiers are split by role; capability-first per the latest models:
-      - main:       Opus 4.8 ($5/$25). Per-user-turn reasoning + tool
-                    orchestration (plan mode) and the dopaminergic classifier
-                    stage. (Fable 5 was tried here but declined benign planning
-                    turns — stop_reason="refusal" — forcing a fallback on every
-                    turn; set MODEL_MAIN=claude-fable-5 to retry it.)
-      - perception: Opus 4.8 (high-res vision, $5/$25). Highest-frequency tier
-                    (per timepoint); Opus-tier vision for perception accuracy.
-      - medium:     Opus 4.8. Onboarding / wizard summaries.
-      - fast:       Sonnet 4.6 ($3/$15). The cheaper/faster tier — the
-                    hatching and blank-image checks, and summaries.
+      - main:       Opus 5.6. The conversation: reasoning and tool use on every
+                    user turn, the notebook's answers, a plan item's draft.
+      - perception: Opus 5.6. Looking at images (per timepoint), and chat.
+      - medium:     Opus 5.6. Onboarding and wizard summaries.
+      - fast:       Haiku 5.5. The blank-image and hatching checks, the
+                    context summary, a session's name.
+      - refusal_fallback: Opus 5.5. What the conversation runs on when this
+                    organisation cannot use the main model (see below).
 
-    API note: Opus 4.8 rejects thinking budget_tokens and sampling params
-    (temperature/top_p/top_k) — adaptive thinking only, depth via effort.
-    Sonnet 4.6 supports adaptive thinking. No assistant prefills anywhere
-    (4.6+ family rejects them).
+    Opus 5.6 needs 30-day data retention on the organisation; under zero data
+    retention it answers 400. Opus 5.5 does not, so the conversation falls back
+    to it on that one error. A turn the main model declines is retried by the
+    API itself (server-side ``fallbacks``) while refusal_fallback is not empty.
+
+    What these models reject, so no request sends it: a thinking budget or
+    ``thinking: disabled``, sampling parameters, an assistant prefill, and (the
+    Opus and Sonnet ones) a forced ``tool_choice``. Thinking is always on and
+    counts toward ``max_tokens``; depth is ``output_config.effort``, set on
+    every request. The conversation also sends mid-conversation ``system``
+    messages, which Sonnet 5 and the 4.x Sonnet and Haiku models do not accept.
+
+    KNOWN is what Settings offers; any other id can still be typed there or set
+    in the environment.
     """
 
-    main: str = field(default_factory=lambda: _env("MODEL_MAIN", "claude-opus-4-8"))
-    perception: str = field(default_factory=lambda: _env("MODEL_PERCEPTION", "claude-opus-4-8"))
-    fast: str = field(default_factory=lambda: _env("MODEL_FAST", "claude-sonnet-4-6"))
-    medium: str = field(default_factory=lambda: _env("MODEL_MEDIUM", "claude-opus-4-8"))
-    # If the main tier declines a turn (stop_reason="refusal"), retry it on this
-    # model instead of surfacing the refusal. Inert while main is Opus 4.8 (the
-    # guard skips it when fallback == main); relevant if main is set to Fable 5.
-    # Empty disables the fallback.
+    KNOWN: ClassVar[tuple[str, ...]] = (
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+    )
+
+    main: str = field(default_factory=lambda: _env("MODEL_MAIN", "claude-opus-5-6"))
+    perception: str = field(default_factory=lambda: _env("MODEL_PERCEPTION", "claude-opus-5-6"))
+    fast: str = field(default_factory=lambda: _env("MODEL_FAST", "claude-haiku-5-5"))
+    medium: str = field(default_factory=lambda: _env("MODEL_MEDIUM", "claude-opus-5-6"))
     refusal_fallback: str = field(
-        default_factory=lambda: _env("MODEL_REFUSAL_FALLBACK", "claude-opus-4-8")
+        default_factory=lambda: _env("MODEL_REFUSAL_FALLBACK", "claude-opus-5-5")
     )
 
 
