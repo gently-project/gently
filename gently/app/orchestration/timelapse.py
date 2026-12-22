@@ -4100,6 +4100,9 @@ class TimelapseOrchestrator:
                 timepoint=timepoint,
                 image_b64=image_b64,
                 timestamp=datetime.now(),
+                # The stage reading in use is made from the image. A perceiver
+                # that measures (gently_perception.AgenticPerceiver) needs this.
+                volume=volume,
             )
 
             # Track no_object state

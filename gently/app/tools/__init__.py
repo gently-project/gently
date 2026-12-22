@@ -38,6 +38,7 @@ from . import (
     led_tools,
     light_source_tools,
     memory_tools,
+    perception_tools,
     plan_execution_tools,
     reading_tools,
     resolution_tools,
@@ -96,5 +97,6 @@ __all__ = [
     "temperature_protocol_tools",
     "temperature_tools",
     "timelapse_tools",
+    "perception_tools",
     "volume_tools",
 ]
