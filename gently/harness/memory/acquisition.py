@@ -116,6 +116,7 @@ def structure_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         interval = 30.0
     powers = payload.get("laser_powers") or {}
+    sides = payload.get("sides")
     out: dict[str, Any] = {
         "cadence_s": interval,
         "interval": interval,
@@ -130,6 +131,10 @@ def structure_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         else None,
         "bf": payload.get("bf") if isinstance(payload.get("bf"), dict) else None,
         "volumes": volumes,
+        # Side A alone is what a run takes unasked, and what the pane leaves unsaid.
+        "sides": [str(x) for x in sides]
+        if volumes and isinstance(sides, list) and sides
+        else ["A"],
         "stop_conditions": payload.get("stop_conditions") or None,
     }
     return out

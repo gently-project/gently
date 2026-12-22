@@ -155,6 +155,12 @@ def _app(store=None, orchestrator=None, session="s1"):
     agent.session_id = session
     agent.store = store
     agent.timelapse_orchestrator = orchestrator
+    # A start names the embryos it images, so the roster has one, fitted.
+    server.agent_bridge.agent.experiment.embryos = {
+        "embryo_1": MagicMock(
+            id="embryo_1", should_skip=False, calibration={"slope_um_per_deg": 50.0}
+        )
+    }
     agent.client.set_laser_config = AsyncMock(return_value={"success": True})
     app = FastAPI()
     app.include_router(create_router(server))

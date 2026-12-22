@@ -39,6 +39,12 @@ def _app(store):
     agent = server.agent_bridge.agent
     agent.session_id = "s1"
     agent.store = store
+    # A start names the embryos it images, so the roster has one, fitted.
+    server.agent_bridge.agent.experiment.embryos = {
+        "embryo_1": MagicMock(
+            id="embryo_1", should_skip=False, calibration={"slope_um_per_deg": 50.0}
+        )
+    }
     orch = MagicMock()
     orch.start = AsyncMock(return_value="Timelapse started.")
     orch.enable_monitoring_mode = MagicMock(return_value="ok")

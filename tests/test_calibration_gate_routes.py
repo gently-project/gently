@@ -125,6 +125,10 @@ def test_run_tactic_refuses_an_uncalibrated_embryo() -> None:
 
 
 def test_an_empty_roster_does_not_block() -> None:
-    """With nothing known, there is nothing to assert — do not invent a refusal."""
+    """With nothing known, there is nothing to assert — do not invent a refusal.
+
+    The start is still refused, for what is true: there is nothing to image.
+    The orchestrator said so in a string and the route answered 200."""
     r = _app({}).post("/api/devices/timelapse/start", json={"interval_seconds": 120})
-    assert r.status_code != 409, r.text
+    assert "not calibrated" not in r.text
+    assert r.status_code == 409 and r.json()["detail"].startswith("No embryos to image")

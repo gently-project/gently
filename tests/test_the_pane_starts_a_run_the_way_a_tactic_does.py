@@ -5,7 +5,8 @@ these say everything a start leaves behind: what the orchestrator was asked
 for, what each embryo was set to, what the session keeps as
 ``acquisition.yaml``, what stands on the Operation Plan, what a plan item is
 left saying, and the answer. They were written against the route before it
-was moved onto the tactic executor; a line here that changed with that move
+was moved onto the tactic executor (``start_run_as_tactic``, the path a saved
+tactic and the agent start a run by); a line here that changed with that move
 is a thing the move changed.
 
 The orchestrator, the stores and the experiment are real; the microscope is
@@ -150,6 +151,7 @@ def test_a_volumes_run(tmp_path):
             "base_interval_seconds": 120.0,
             "condition_value": None,
             "laser_config": "488 only",
+            "sides": ["A"],
         }
     ]
     assert rig.lasers() == ["488 only"]
@@ -160,13 +162,16 @@ def test_a_volumes_run(tmp_path):
             "488": 3.0,
             "by": {"exposure_ms": PANE, "num_slices": PANE, "laser_power_488_pct": PANE},
         }
+    (tactic,) = rig.tactics
     assert rig.kept == {
         **PLAIN_STRUCTURE,
         "embryo_ids": BOTH,
         "mode": "adaptive",
         "scope": "selected",
+        "tactic_id": tactic["id"],
+        "name": "Adaptive timelapse",
+        "library_id": None,
     }
-    (tactic,) = rig.tactics
     started = tactic["live"].pop("started")
     assert started and tactic.pop("id").startswith("op_")
     tactic.pop("updated_at", None)
@@ -175,12 +180,8 @@ def test_a_volumes_run(tmp_path):
         "kind": "standing_timelapse",
         "state": "active",
         "scope": {"mode": "embryos", "embryo_ids": BOTH},
-        # The pane's own copy of the structure: no slices, no exposure, no sides.
-        "structure": {
-            k: v
-            for k, v in PLAIN_STRUCTURE.items()
-            if k not in ("num_slices", "exposure_ms", "sides")
-        },
+        # The structure the session keeps, whole: slices, exposure and sides too.
+        "structure": PLAIN_STRUCTURE,
         "rationale": "Started from the Operate Run step.",
         "live_bind": ["cadence"],
         "relations": {},
@@ -215,20 +216,23 @@ def test_a_start_that_names_no_embryos_and_no_settings(tmp_path):
     rig = Rig(tmp_path)
     r = rig.start(interval_seconds=60)
     assert r.status_code == 200, r.text
+    # The embryos are named: every one not skipped, which is what the
+    # orchestrator makes of embryo_ids=None.
     assert rig.asked == [
         {
-            "embryo_ids": None,
+            "embryo_ids": BOTH,
             "stop_condition": "manual",
             "base_interval_seconds": 60.0,
             "condition_value": None,
+            "sides": ["A"],
         }
     ]
     assert rig.lasers() == []
     # Nothing was sent, so nothing is written: each embryo keeps its own.
     assert rig.embryo("embryo_1")["by"] == {}
-    assert rig.kept["embryo_ids"] == [] and rig.kept["scope"] == "all"
+    assert rig.kept["embryo_ids"] == BOTH and rig.kept["scope"] == "all"
     assert rig.kept["num_slices"] is None and rig.kept["exposure_ms"] is None
-    assert rig.tactics[0]["scope"] == {"mode": "global"}
+    assert rig.tactics[0]["scope"] == {"mode": "embryos", "embryo_ids": BOTH}
     assert r.json()["config"]["embryo_ids"] is None
 
 
@@ -238,6 +242,17 @@ def test_a_skipped_embryo_is_not_imaged_and_not_set(tmp_path):
     assert r.json()["result"].startswith("Started timelapse for 1 embryos")
     assert rig.embryo("embryo_1")["num_slices"] == 33
     assert rig.embryo("embryo_2")["by"] == {}
+    assert rig.asked[0]["embryo_ids"] == ["embryo_1"]
+    assert rig.tactics[0]["scope"] == {"mode": "embryos", "embryo_ids": ["embryo_1"]}
+
+
+def test_a_volumes_run_with_no_embryo_to_image_is_refused(tmp_path):
+    """It was answered 200, started: true, with a tactic on the plan."""
+    rig = Rig(tmp_path, fits=())
+    r = rig.start(interval_seconds=60)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "No embryos to image. Add embryos first."
+    _nothing_is_left(rig)
 
 
 def test_both_sides_and_a_monitoring_mode(tmp_path):
@@ -252,9 +267,12 @@ def test_both_sides_and_a_monitoring_mode(tmp_path):
     assert rig.asked[0]["sides"] == ["A", "B"]
     assert rig.kept["sides"] == ["A", "B"]
     assert rig.kept["monitoring_mode"] == "expression_monitoring"
+    # With no embryos named, which is the run's test embryos. A saved tactic
+    # names every embryo in its scope; the pane's start is left as it was.
     rig.orch.enable_monitoring_mode.assert_called_once_with("expression_monitoring")
     run, monitor = rig.tactics
-    assert "sides" not in run["structure"]
+    assert run["structure"]["sides"] == ["A", "B"]
+    assert run["structure"]["monitoring_mode"] == "expression_monitoring"
     assert monitor["kind"] == "reactive_monitor" and monitor["state"] == "active"
     assert monitor["structure"] == {"monitoring_mode": "expression_monitoring", "status": "armed"}
     assert monitor["relations"] == {"layered_on": [run["id"]]}
@@ -313,9 +331,13 @@ def test_a_brightfield_only_run(tmp_path):
         "embryo_ids": BOTH,
         "mode": "adaptive",
         "scope": "all",
+        "tactic_id": rig.tactics[0]["id"],
+        "name": "Brightfield timelapse",
+        "library_id": None,
     }
     (tactic,) = rig.tactics
     assert tactic["name"] == "Brightfield timelapse" and tactic["state"] == "active"
+    assert tactic["structure"] == {k: rig.kept[k] for k in tactic["structure"]}
     assert tactic["structure"]["volumes"] is False and tactic["structure"]["bf"] == BF_KEPT
     assert r.json()["result"].startswith("Started brightfield timelapse")
     assert r.json()["bf"] == BF_KEPT
@@ -354,6 +376,7 @@ def test_an_embryo_with_its_own_ending_and_an_overview_beside_the_volumes(tmp_pa
             "condition_value": None,
             "bf": bf,
             "stop_conditions": {"embryo_2": "timepoints:5"},
+            "sides": ["A"],
         }
     ]
     assert rig.kept["stop_conditions"] == {"embryo_2": "timepoints:5"} and rig.kept["bf"] == bf
@@ -362,7 +385,7 @@ def test_an_embryo_with_its_own_ending_and_an_overview_beside_the_volumes(tmp_pa
 
 
 def _nothing_is_left(rig):
-    assert rig.asked == [] or rig.orch.get_status().to_dict()["status"] != "running"
+    assert rig.orch.get_status().to_dict()["status"] != "running"
     assert rig.kept is None and rig.tactics == []
     assert not getattr(rig.orch, "_operate_tactic_ids", None)
 
@@ -470,22 +493,6 @@ def test_a_start_set_up_from_a_plan_item(tmp_path):
     item = cs.get_plan_item(item_id)
     assert item.session_ids == ["s1"] and item.status.value == "in_progress"
     spec = asdict(item.imaging_spec)
-    # What ran is written over what was planned.
-    assert spec["acquisition"] == {
-        "cadence_s": 120.0,
-        "interval": 120.0,
-        "stop_condition": "manual",
-        "condition_value": None,
-        "monitoring_mode": "idle",
-        "num_slices": 40,
-        "exposure_ms": None,
-        "laser_config": None,
-        "laser_powers": None,
-        "bf": None,
-        "volumes": True,
-        "stop_conditions": None,
-    }
-    assert spec["provenance"] == {
-        "acquisition": {"source": "typed", "text": "Start on Devices › Operate"}
-    }
+    # The item keeps what was planned; what ran is the session's acquisition.yaml.
+    assert spec["acquisition"] == PLANNED and spec["provenance"] == {}
     assert rig.kept["num_slices"] == 40 and rig.kept["cadence_s"] == 120.0
