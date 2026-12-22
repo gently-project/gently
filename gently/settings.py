@@ -76,8 +76,8 @@ class ModelSettings:
                     user turn, the notebook's answers, a plan item's draft.
       - perception: Opus 5.6. Looking at images (per timepoint), and chat.
       - medium:     Opus 5.6. Onboarding and wizard summaries.
-      - fast:       Haiku 5.5. The verifier's parallel votes, the blank-image
-                    check, the context summary, a session's name.
+      - fast:       Haiku 5.5. The blank-image and hatching checks, the
+                    context summary, a session's name.
       - refusal_fallback: Opus 5.5. What the conversation runs on when this
                     organisation cannot use the main model (see below).
 

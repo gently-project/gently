@@ -755,7 +755,6 @@ device = [
 
 [[package]]
 name = "gently-perception"
-version = "0.1.0"
 source = { editable = "../gently-perception" }
 dependencies = [
     { name = "anthropic" },
