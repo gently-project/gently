@@ -4,41 +4,8 @@ Analysis and VLM Tools
 Tools for analyzing embryo images using Claude Vision.
 """
 
-from gently.harness.tools.helpers import get_embryo_or_error, require_agent
+from gently.harness.tools.helpers import require_agent
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
-
-
-@tool(
-    name="analyze_volume",
-    description="Analyze an embryo volume using Claude Vision API",
-    category=ToolCategory.ANALYSIS,
-)
-async def analyze_volume(
-    embryo_id: str,
-    analysis_prompt: str,
-    use_recent_context: bool = False,
-    timepoint: int | None = None,
-    context: dict | None = None,
-) -> str:
-    """Analyze embryo volume with Claude Vision"""
-    agent, err = require_agent(context)
-    if err:
-        return err
-
-    embryo, err = get_embryo_or_error(agent, embryo_id)
-    if err:
-        return err
-
-    try:
-        result = await agent._analyze_with_vision(
-            embryo_id=embryo.id,
-            prompt=analysis_prompt,
-            use_context=use_recent_context,
-            timepoint=timepoint,
-        )
-        return result
-    except Exception as e:
-        return f"Error analyzing volume: {str(e)}"
 
 
 @tool(

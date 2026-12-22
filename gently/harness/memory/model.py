@@ -217,7 +217,7 @@ class ImagingSpec:
     # Developmental window
     target_window: str | None = None  # "comma → pretzel"
     start_stage: str | None = None  # "comma"
-    stop_condition: str | None = None  # "pretzel"
+    stop_condition: str | None = None  # "hatching", "12 timepoints", "after 6 h"
     estimated_duration_h: float | None = None  # 4.0
 
     # Detection

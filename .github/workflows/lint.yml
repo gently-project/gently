@@ -61,7 +61,7 @@ jobs:
       # gently-perception is not on PyPI; it is installed editable from a sibling
       # clone (see [tool.uv.sources]), so `uv sync` fails without it.
       - name: Clone gently-perception sibling
-        run: git clone --depth 1 https://github.com/gently-project/gently-perception.git ../gently-perception
+        run: git clone --depth 1 --branch development https://github.com/gently-project/gently-perception.git ../gently-perception
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Clone gently-perception sibling
-        run: git clone --depth 1 https://github.com/gently-project/gently-perception.git ../gently-perception
+        run: git clone --depth 1 --branch development https://github.com/gently-project/gently-perception.git ../gently-perception
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5

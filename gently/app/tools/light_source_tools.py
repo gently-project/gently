@@ -35,6 +35,7 @@ per-embryo changes during a timelapse, use modify_parameters with laser_power_48
 instead.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Set 488 to 4 percent", {"wavelength": 488, "pct": 4.0}),
         ToolExample("Drop 488 to 2.5 percent", {"wavelength": 488, "pct": 2.5}),

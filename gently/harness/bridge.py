@@ -41,6 +41,7 @@ class AgentBridge:
         self._launch_info: dict[str, Any] = {}
         self._wizard = None  # StartupWizard, set by init_wizard()
         self._pending_import: dict | None = None  # For /import-embryos picker
+        self._pending_reset: str | None = None  # request_id of /reset-context's confirmation
         # Set by the web layer (register_display_broadcaster) so AGENT-INITIATED
         # turns (the wake-router) can stream to all chat clients + the transcript.
         self._display_broadcaster: Callable | None = None
@@ -78,6 +79,9 @@ class AgentBridge:
         fn = self._display_broadcaster
         if fn is None:
             return
+        if isinstance(chunk, dict) and chunk.get("type") == "stream_end":
+            # As a user turn's end carries them, so the panel can show the turn's usage.
+            chunk = {"tokens": self._get_token_snapshot(), **chunk}
         try:
             res = fn(chunk)
             if asyncio.iscoroutine(res):
@@ -85,11 +89,29 @@ class AgentBridge:
         except Exception:
             logger.debug("broadcast_autonomous_chunk failed", exc_info=True)
 
+    def stop_wake_turn(self, by: str = "") -> bool:
+        """Stop the autonomous turn in flight, if there is one."""
+        stop = getattr(self.agent, "stop_wake_turn", None)
+        return bool(stop(by)) if stop else False
+
     async def handle_choice_response(self, request_id: str, selected: str, send_fn) -> bool:
         """Handle a choice response that may belong to a bridge-initiated picker.
 
         Returns True if this response was consumed, False if not ours.
         """
+        if self._pending_reset == request_id:
+            self._pending_reset = None
+            if selected == "reset":
+                await self._reset_context(send_fn)
+            else:
+                await send_fn(
+                    {
+                        "type": "command_result",
+                        "command": "/reset-context",
+                        "content": {"text": "Nothing was cleared."},
+                    }
+                )
+            return True
         if self._pending_import and self._pending_import.get("request_id") == request_id:
             self._pending_import = None
             if selected:
@@ -908,8 +930,7 @@ class AgentBridge:
             return
 
         if cmd == "/reset-context":
-            cs = self._require_context_store()
-            if cs is None:
+            if self._require_context_store() is None:
                 await send_fn(
                     {
                         "type": "command_result",
@@ -917,27 +938,36 @@ class AgentBridge:
                         "error": "Context store not available",
                     }
                 )
-            else:
-                counts = cs.reset()
-                total = sum(counts.values())
-                # Re-create the wizard so it re-assesses gaps
-                claude_client = self._wizard.claude_client if self._wizard else None
-                self.init_wizard(cs, claude_client)
-                if total > 0:
-                    details = ", ".join(f"{v} {k}" for k, v in counts.items())
-                    msg = (
-                        f"Context cleared: {total} entries removed ({details})."
-                        "\nRun /wizard to set up again."
-                    )
-                else:
-                    msg = "Context already empty — nothing to clear."
-                await send_fn(
-                    {
-                        "type": "command_result",
-                        "command": "/reset-context",
-                        "content": {"text": msg},
-                    }
-                )
+                return
+            # It deletes files and there is no way back, so it asks first. The
+            # answer comes back through handle_choice_response.
+            import uuid as _uuid
+
+            self._pending_reset = f"reset_context_{_uuid.uuid4().hex[:8]}"
+            await send_fn(
+                {
+                    "type": "choice_request",
+                    "choice_data": {
+                        "_type": "single",
+                        "question": (
+                            "Clear everything the agent has learned? This deletes every "
+                            "project and plan, planned session, learning, observation and "
+                            "ML record under the storage root. It cannot be undone."
+                        ),
+                        "options": [
+                            {
+                                "id": "reset",
+                                "label": "Clear everything",
+                                "description": "Delete the agent's context",
+                            },
+                            {"id": "keep", "label": "Cancel", "description": "Keep it all"},
+                        ],
+                        "allow_multiple": False,
+                        "request_id": self._pending_reset,
+                    },
+                    "request_id": self._pending_reset,
+                }
+            )
             return
 
         if cmd == "/wizard":
@@ -1237,7 +1267,8 @@ class AgentBridge:
                     i += 1
 
             session_id = self.agent.session_id
-            if not session_id:
+            store = getattr(self.agent, "store", None)
+            if not session_id or store is None:
                 await send_fn(
                     {
                         "type": "command_result",
@@ -1248,26 +1279,16 @@ class AgentBridge:
                 return
 
             try:
-                from gently.app.video_maker import (
-                    create_timelapse_video,
-                    discover_volumes,
-                )
+                from pathlib import Path
 
-                storage_path = self.agent.storage_path
-                session_images_dir = storage_path / "images" / session_id
+                from gently.app.video_maker import create_timelapse_video
 
-                if not session_images_dir.exists():
-                    await send_fn(
-                        {
-                            "type": "command_result",
-                            "command": "/make-video",
-                            "error": f"No images found for session {session_id}",
-                        }
-                    )
-                    return
-
-                all_volumes = discover_volumes(session_images_dir, embryo_id)
-                if not all_volumes:
+                # Side A's volumes, where the session keeps them; the video goes
+                # beside them as embryos/{id}/timelapse.mp4.
+                by_embryo: dict[str, list[Path]] = {}
+                for vol in store.list_volumes(session_id, embryo_id):
+                    by_embryo.setdefault(vol["embryo_id"], []).append(Path(vol["file_path"]))
+                if not by_embryo:
                     await send_fn(
                         {
                             "type": "command_result",
@@ -1277,11 +1298,18 @@ class AgentBridge:
                     )
                     return
 
-                lines = [f"Creating timelapse videos (fps={fps})..."]
-                for eid, vol_paths in all_volumes.items():
-                    output_path = session_images_dir / f"{eid}_timelapse.mp4"
-                    create_timelapse_video(vol_paths, output_path, fps=fps)
-                    lines.append(f"  {eid}: {len(vol_paths)} frames → {output_path.name}")
+                lines = [f"Timelapse videos (fps={fps}):"]
+                for eid, vol_paths in by_embryo.items():
+                    output_path = Path(vol_paths[0]).parent.parent / "timelapse.mp4"
+                    result = await asyncio.to_thread(
+                        create_timelapse_video, vol_paths, output_path, fps=fps, embryo_id=eid
+                    )
+                    if result.get("error"):
+                        lines.append(f"- {eid}: {result['error']}")
+                    else:
+                        lines.append(
+                            f"- {eid}: {result['frame_count']} frames → `{result['output_path']}`"
+                        )
 
                 await send_fn(
                     {
@@ -1452,6 +1480,30 @@ class AgentBridge:
             }
         )
 
+    async def _reset_context(self, send_fn) -> None:
+        """Clear the context store, once /reset-context has been confirmed."""
+        cs = self._require_context_store()
+        counts = cs.reset()
+        total = sum(counts.values())
+        # Re-create the wizard so it re-assesses gaps
+        claude_client = self._wizard.claude_client if self._wizard else None
+        self.init_wizard(cs, claude_client)
+        if total > 0:
+            details = ", ".join(f"{v} {k}" for k, v in counts.items())
+            msg = (
+                f"Context cleared: {total} entries removed ({details})."
+                "\nRun /wizard to set up again."
+            )
+        else:
+            msg = "Context already empty — nothing to clear."
+        await send_fn(
+            {
+                "type": "command_result",
+                "command": "/reset-context",
+                "content": {"text": msg},
+            }
+        )
+
     def get_commands_json(self) -> list:
         """Serialize the command registry for the TUI client."""
         registry = get_command_registry()
@@ -1587,6 +1639,9 @@ class AgentBridge:
             "log_path": self._launch_info.get("log_path", ""),
             "resumed": self._launch_info.get("resumed", False),
             "mode": self.agent.mode,
+            # False under --no-api (or the launch screen's agent switch): the
+            # panel says so instead of "Connected".
+            "agent_enabled": bool(getattr(self.agent, "api_enabled", True)),
         }
         # Wizard metadata (if initialized)
         if self._wizard is not None:
@@ -1943,6 +1998,8 @@ class AgentBridge:
         lines = ["Recent Conversation"]
         for msg in history:
             role = msg.get("role", "?")
+            if role == "system":  # the app's own notes to the model
+                continue
             content = msg.get("content", "")
             if isinstance(content, list):
                 # Extract text blocks

@@ -15,69 +15,43 @@ from gently.harness.prompts.manager import PromptManager
 
 
 class TestToolSelection:
-    """PromptManager returns correct tools per mode."""
+    """One tool list in every mode; a mode narrows what may run, not what is sent."""
 
     @pytest.fixture
     def mgr(self):
         return PromptManager(claude_client=MagicMock(), model="test-model")
 
-    def test_run_mode_returns_list(self, mgr):
-        tools = mgr.get_tools_for_mode("run", has_microscope=True)
-        assert isinstance(tools, list)
+    def test_the_tool_list_is_a_list(self, mgr):
+        assert isinstance(mgr.get_tools(), list)
 
-    def test_plan_mode_tools_subset(self, mgr):
-        run_tools = mgr.get_tools_for_mode("run", has_microscope=False)
-        plan_tools = mgr.get_tools_for_mode("plan", has_microscope=False)
-        # Plan mode should have fewer tools
-        assert len(plan_tools) <= len(run_tools)
+    def test_run_mode_refuses_nothing(self, mgr):
+        assert mgr.tool_refusal("run", "acquire_volume") is None
 
-    def test_plan_mode_only_plan_tools(self, mgr):
+    def test_a_mode_runs_only_its_own_tools(self, mgr):
+        assert mgr.tool_refusal("plan", "create_campaign") is None
+        assert mgr.tool_refusal("resolution", "mark_session_standalone") is None
+        for mode in ("plan", "resolution"):
+            refused = mgr.tool_refusal(mode, "acquire_volume")
+            assert refused and mode in refused and "ask_user_choice" in refused
+
+    def test_every_tool_a_mode_names_is_one_the_model_is_sent(self, mgr):
         # The registry fills as tool modules are imported. Alone, this test
         # saw whatever had been imported so far and passed on a subset; in the
-        # suite it saw everything and failed on three tools its list had never
-        # heard of (#143). Import them all, so it checks the same thing in any
-        # order.
+        # suite it saw everything (#143). Import them all, so it checks the
+        # same thing in any order.
         import importlib
         import pkgutil
 
         import gently.app.tools as tools_pkg
+        from gently.harness.prompts.manager import MODE_TOOLS
 
         for mod in pkgutil.iter_modules(tools_pkg.__path__):
             importlib.import_module(f"gently.app.tools.{mod.name}")
 
-        plan_tools = mgr.get_tools_for_mode("plan", has_microscope=False)
-        plan_tool_names = {t["name"] for t in plan_tools}
-        assert "create_campaign" in plan_tool_names, "plan mode offered nothing to check"
-        allowed = {
-            "create_campaign",
-            "create_plan_item",
-            "update_plan_item",
-            "link_plan_items",
-            "propose_plan",
-            "get_plan_status",
-            "get_plan_item",
-            "move_plan_item",
-            "delete_plan_item",
-            "reorder_plan_items",
-            "update_phase",
-            "delete_phase",
-            "export_plan",
-            "query_lab_history",
-            "check_hardware_capability",
-            "search_literature",
-            "search_strains",
-            "validate_plan",
-            "batch_update_status",
-            "batch_update_spec",
-            "snapshot_plan",
-            "list_plan_versions",
-            "restore_plan_version",
-            "save_plan_template",
-            "list_templates",
-            "apply_template",
-            "ask_user_choice",
-        }
-        assert plan_tool_names.issubset(allowed)
+        sent = {t["name"] for t in mgr.get_tools()}
+        assert "create_campaign" in sent, "the tool list offered nothing to check"
+        for mode, names in MODE_TOOLS.items():
+            assert names <= sent, f"{mode} mode names tools nobody registered: {names - sent}"
 
 
 # ===========================================================================

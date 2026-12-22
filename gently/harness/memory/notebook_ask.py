@@ -194,10 +194,10 @@ async def answer_question(
         }
     resp = await client.messages.create(
         model=model,
-        max_tokens=2048,
+        max_tokens=6000,
+        output_config={"effort": "medium"},
         system=_SYSTEM,
         tools=[ASK_TOOL],
-        tool_choice={"type": "tool", "name": ASK_TOOL["name"]},
         messages=build_ask_messages(question, notes, history),
     )
     for block in resp.content:

@@ -145,3 +145,44 @@ def test_a_session_records_the_build_that_started_it(tmp_path) -> None:
     record = yaml.safe_load(written.read_text(encoding="utf-8"))
     assert record["gently_build"] == build_id()
     assert record["gently_commit"] == build_commit()
+
+
+def test_a_stale_second_remote_does_not_set_the_number(tmp_path: Path) -> None:
+    """A fork's `development` left behind must not be what the build is counted on."""
+    import importlib.util
+    import shutil
+    import subprocess
+
+    from gently import __version__
+
+    pkg = tmp_path / "gently"
+    pkg.mkdir()
+    shutil.copy(ROOT / "gently" / "_version.py", pkg / "_version.py")
+
+    def git(*args: str) -> str:
+        out = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path, capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        return out.stdout.strip()
+
+    git("init", "-q", "-b", "development")
+    git("add", "-A")
+    git("commit", "-q", "-m", "the version")
+    stale = git("rev-parse", "HEAD")
+    for n in range(3):
+        git("commit", "-q", "--allow-empty", "-m", f"change {n}")
+    # `fork` sorts before `upstream`, so the stale remote is read first.
+    git("update-ref", "refs/remotes/fork/development", stale)
+    git("update-ref", "refs/remotes/upstream/development", "HEAD")
+
+    def build() -> str:
+        spec = importlib.util.spec_from_file_location("v", pkg / "_version.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return str(mod.build_id())
+
+    assert build() == f"{__version__}.3"
+    git("commit", "-q", "--allow-empty", "-m", "unpushed")
+    assert build() == f"{__version__}.3+local"

@@ -63,12 +63,20 @@ def _counts(orch):
     return {eid: e.timepoints_acquired for eid, e in orch.experiment.embryos.items()}
 
 
+async def _until(reached, timeout=10.0):
+    """Wait for the run to get there, not for a fixed time: a slow CI machine
+    takes several times longer over a round than a laptop."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not reached() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.05)
+
+
 async def _first_life(store):
     """A run that imaged a few rounds, then the process went away."""
     orch = _orchestrator(store)
     msg = await orch.start(base_interval_seconds=0.1, stop_condition="manual")
     assert msg.startswith("Started"), msg
-    await asyncio.sleep(0.6)
+    await _until(lambda: all(n >= 2 for n in _counts(orch).values()))
     counts = _counts(orch)
     assert all(n >= 2 for n in counts.values()), counts
     # Not stop(): stop() is a decision. The process died with the checkpoint
@@ -96,7 +104,7 @@ def test_a_restored_run_continues_where_it_left_off(store):
         msg = await orch.continue_run()
         assert msg.startswith("Continued timelapse: 2 embryo(s) from t"), msg
         assert orch.get_status().status == TimelapseStatus.RUNNING
-        await asyncio.sleep(0.5)
+        await _until(lambda: all(_counts(orch)[eid] > before[eid] for eid in POSITIONS))
         after = _counts(orch)
         await orch.stop("test done")
         return before, after
