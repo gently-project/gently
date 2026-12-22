@@ -163,6 +163,31 @@ def seed(store: FileStore, *, n_embryos: int, n_timepoints: int, seed_val: int) 
                     "symmetry": round(float(rng.uniform(0.6, 0.98)), 2),
                 },
             )
+        if i == 0:
+            # One question put to perception, as ask_perception records it.
+            store.append_investigation(
+                sid,
+                eid,
+                {
+                    "asked_at": datetime.now().isoformat(timespec="seconds"),
+                    "timepoint": n_timepoints - 1,
+                    "asked": "is the embryo cut off in z?",
+                    "answer": "No: the signal falls to background before either end of the stack.",
+                    "confidence": 0.8,
+                    "reasoning": "The z-profile is a single peak well inside the stack.",
+                    "evidence": ["z-profile peaks mid-stack", "end slices sit at background"],
+                    "details": {},
+                    "looks": [
+                        {
+                            "tool": "z_profile",
+                            "input": {"timepoint": n_timepoints - 1},
+                            "why": "where along z is the signal?",
+                            "saw": "one peak, mid-stack; both ends at background",
+                        }
+                    ],
+                    "trace": {"model": "seeded", "cost_usd": 0.0, "latency_s": 0.0, "looks": 1},
+                },
+            )
         print(f"  {eid}: {n_timepoints} timepoints, role={ROLES[i % len(ROLES)]}")
 
     return sid

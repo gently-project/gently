@@ -940,6 +940,25 @@ class FileStore:
         sd = self._require_session_dir(session_id)
         _append_jsonl(self._embryo_dir_for_session(sd, embryo_id) / "investigations.jsonl", record)
 
+    def get_investigations(self, session_id: str, embryo_id: str) -> list[dict]:
+        """The questions put to perception about this embryo, oldest first. A
+        line cut short by a crash mid-append is passed over."""
+        sd = self._session_dir(session_id)
+        if sd is None:
+            return []
+        path = self._embryo_dir_for_session(sd, embryo_id) / "investigations.jsonl"
+        if not path.exists():
+            return []
+        records = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+        return records
+
     def append_temperature_sample(self, session_id: str, sample: dict) -> None:
         """Append one temperature reading to the session's temperature.jsonl."""
         sd = self._require_session_dir(session_id)
