@@ -60,7 +60,11 @@ def rig_and_agent(tmp_path):
     store = FileStore(root=tmp_path / "data")
     store.create_session("s1")
     ex = ExperimentState()
-    ex.add_embryo("embryo_1", position={"x": -800.0, "y": -600.0}, calibration={"galvo_center": 0})
+    ex.add_embryo(
+        "embryo_1",
+        position={"x": -800.0, "y": -600.0},
+        calibration={"galvo_center": 0, "slope_um_per_deg": 50.0},
+    )
     rig = _rig()
     orch = TimelapseOrchestrator(rig, ex, store=store, session_id="s1")
     agent = SimpleNamespace(timelapse_orchestrator=orch, experiment=ex, client=rig)
