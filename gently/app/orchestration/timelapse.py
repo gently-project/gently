@@ -3776,12 +3776,15 @@ class TimelapseOrchestrator:
         backward compatibility we keep the original Perceiver code path
         live for ``role=calibration``.
         """
-        from gently.app.detectors import get_detector
+        from gently_perception.detectors import get_detector
 
         detector = get_detector(
             detector_name,
             claude_client=self.claude_client,
             perceiver=self.perceiver,
+            fast_model=settings.models.fast,
+            perceiver_model=settings.models.perception,
+            classifier_model=settings.models.main,
         )
         if detector is None:
             logger.warning(

@@ -80,9 +80,8 @@ class ModelSettings:
       - perception: Opus 4.8 (high-res vision, $5/$25). Highest-frequency tier
                     (per timepoint); Opus-tier vision for perception accuracy.
       - medium:     Opus 4.8. Onboarding / wizard summaries.
-      - fast:       Sonnet 4.6 ($3/$15). The cheaper/faster tier — drives the
-                    verifier's parallel ensemble (ensemble_size calls per
-                    verification) and blank-image / summary checks.
+      - fast:       Sonnet 4.6 ($3/$15). The cheaper/faster tier — the
+                    hatching and blank-image checks, and summaries.
 
     API note: Opus 4.8 rejects thinking budget_tokens and sampling params
     (temperature/top_p/top_k) — adaptive thinking only, depth via effort.

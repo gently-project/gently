@@ -637,7 +637,7 @@ SETTINGS: list[Setting] = [
     Setting(
         key="assistant.model.fast",
         label="Quick checks",
-        help="The verifier, and the blank-image and hatching checks.",
+        help="The blank-image and hatching checks.",
         category="assistant",
         group="Models",
         type="readonly",
