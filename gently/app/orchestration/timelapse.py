@@ -36,6 +36,7 @@ from gently.core.imaging import (
 )
 from gently.harness import calibration_gate
 from gently.harness.error_log import GlobalErrorLog
+from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
 from gently.harness.roles import DEFAULT_ROLE
 from gently.harness.state import EmbryoState
 from gently.organisms import get_organism
@@ -51,6 +52,7 @@ from .timelapse_models import (
     StopConditionType,
     TimelapseState,
     TimelapseStatus,
+    stop_endings,
 )
 
 if TYPE_CHECKING:
@@ -184,7 +186,7 @@ class TimelapseOrchestrator:
         self._error_message: str | None = None
 
         # Round-based scheduling (global timing for all embryos)
-        self._base_interval_seconds: float = 30.0
+        self._base_interval_seconds: float = DEFAULT_CADENCE_S
         self._total_pause_duration: timedelta = timedelta(0)
         self._pause_start: datetime | None = None
 
@@ -291,7 +293,7 @@ class TimelapseOrchestrator:
         self,
         embryo_ids: list[str] | None = None,
         stop_condition: str = "manual",
-        base_interval_seconds: float = 30.0,
+        base_interval_seconds: float = DEFAULT_CADENCE_S,
         condition_value: Any = None,
         bf: "BfOverview | dict | None" = None,
         stop_conditions: dict[str, Any] | None = None,
@@ -400,6 +402,16 @@ class TimelapseOrchestrator:
         )
         if high:
             raise RunRefused(high)
+        # Each embryo's own ending, read before anything of the run is set:
+        # one that cannot be read refuses the run like the default's.
+        override_conds = {
+            eid: self._parse_stop_condition(
+                str(spec.get("stop_condition") or "manual"), spec.get("condition_value")
+            )
+            if isinstance(spec, dict)
+            else self._parse_stop_condition(str(spec))
+            for eid, spec in (stop_conditions or {}).items()
+        }
 
         self._volumes = True
         self._run_stop = None
@@ -446,17 +458,12 @@ class TimelapseOrchestrator:
         # gets its own. Unknown ids are reported, not silently dropped: a stop
         # rule that never attached is an experiment that never ends.
         unknown_overrides = []
-        for eid, spec in (stop_conditions or {}).items():
+        for eid, cond in override_conds.items():
             estate = self._embryo_states.get(eid)
             if estate is None:
                 unknown_overrides.append(eid)
                 continue
-            if isinstance(spec, dict):
-                estate.stop_condition = self._parse_stop_condition(
-                    str(spec.get("stop_condition") or "manual"), spec.get("condition_value")
-                )
-            else:
-                estate.stop_condition = self._parse_stop_condition(str(spec))
+            estate.stop_condition = cond
         if unknown_overrides:
             logger.warning(
                 "Stop-condition overrides for embryos not in this run ignored: %s",
@@ -737,7 +744,11 @@ class TimelapseOrchestrator:
         return cal
 
     def _parse_stop_condition(self, condition: str, value: Any = None) -> StopCondition:
-        """Parse stop condition string into StopCondition object"""
+        """Parse stop condition string into StopCondition object.
+
+        Raises ``RunRefused`` for one it cannot read. Only what someone is
+        asking for now comes through here; a checkpoint's endings are rebuilt
+        from their own record (``_apply_runtime_state``), which never refuses a resume."""
         condition = condition.lower().strip()
 
         # Handle legacy keyword forms
@@ -757,9 +768,13 @@ class TimelapseOrchestrator:
 
         try:
             return StopCondition.parse(condition)
-        except ValueError:
-            logger.warning(f"Unknown stop condition '{condition}', using manual")
-            return StopCondition.manual()
+        except ValueError as exc:
+            # This used to become "manual": a run planned to end "at pretzel"
+            # ran until someone stopped it, under a sentence that still said
+            # it would end by itself.
+            raise RunRefused(
+                f"A run cannot end on '{condition}'. The endings there are: {stop_endings()}."
+            ) from exc
 
     def _get_round_scheduled_time(self, round_num: int) -> datetime:
         """
@@ -940,7 +955,7 @@ class TimelapseOrchestrator:
 
     def _bf_every_seconds(self) -> float:
         every = self._bf.every_seconds if self._bf else None
-        return float(every) if every else float(self._base_interval_seconds or 120.0)
+        return float(every) if every else float(self._base_interval_seconds or DEFAULT_CADENCE_S)
 
     def _bf_due(self) -> bool:
         return bool(
@@ -2190,7 +2205,10 @@ class TimelapseOrchestrator:
 
         # Determine stop condition - default to matching other embryos or manual
         if stop_condition:
-            stop_cond = self._parse_stop_condition(stop_condition, condition_value)
+            try:
+                stop_cond = self._parse_stop_condition(stop_condition, condition_value)
+            except RunRefused as exc:
+                return f"Embryo '{embryo_id}' not added. {exc}"
         else:
             # Use the same stop condition as existing embryos
             existing_states = list(self._embryo_states.values())
@@ -2362,7 +2380,10 @@ class TimelapseOrchestrator:
         changes = []
 
         if stop_condition is not None:
-            new_cond = self._parse_stop_condition(stop_condition, condition_value)
+            try:
+                new_cond = self._parse_stop_condition(stop_condition, condition_value)
+            except RunRefused as exc:
+                return f"No change to {embryo_id}. {exc}"
             estate.stop_condition = new_cond
             changes.append(f"stop condition: {stop_condition}")
 
@@ -3203,6 +3224,9 @@ class TimelapseOrchestrator:
                     try:
                         return StopCondition.parse(spec)
                     except Exception:
+                        # A resume is never refused for an old value: the
+                        # embryo comes back with no ending, as it always has.
+                        logger.warning("Checkpointed stop condition %r cannot be read", spec)
                         return None
                 return None
 

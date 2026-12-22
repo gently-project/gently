@@ -139,6 +139,7 @@ async def start_adaptive_timelapse(
                     stop_condition,
                     interval_seconds,
                     store=getattr(agent, "store", None),
+                    condition_value=condition_value,
                 )
                 if linked:
                     result += f"\n(Auto-linked to plan item: '{linked}')"

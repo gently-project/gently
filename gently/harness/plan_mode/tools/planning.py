@@ -128,7 +128,7 @@ async def create_campaign(
                     "num_slices": 80,
                     "exposure_ms": 10.0,
                     "interval_s": 180,
-                    "stop_condition": "pretzel",
+                    "stop_condition": "hatching",
                     "num_embryos": 4,
                     "success_criteria": "Nerve ring visible in ≥3/4 embryos",
                 },
