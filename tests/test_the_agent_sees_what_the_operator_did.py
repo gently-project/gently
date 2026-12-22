@@ -2,8 +2,9 @@
 
 "The agent must know what was clicked." The operator works the routes the
 Devices tab calls; the agent's next request to the model has to carry what
-they did, attributed, and in the newest user turn: the system block is cached
-and must not change with every click.
+they did, attributed, as a state note after the newest user turn (an appended
+``system`` message): the system block is cached and must not change with
+every click.
 """
 
 from __future__ import annotations
@@ -20,25 +21,52 @@ import gently.ui.web.auth as auth
 from gently.app.agent import MicroscopyAgent
 from gently.core import EventType
 from gently.core.file_store import FileStore
+from gently.core.shared_view import HEADING
 from gently.hardware import load_hardware
 from gently.organisms import load_organism
 from gently.ui.web.routes.data import create_router
 
 
 class _Model:
-    """Stands in for the Anthropic client: keeps each request, answers "ok"."""
+    """messages.stream as the conversation uses it: keeps each request, answers "ok"."""
 
     def __init__(self):
         self.requests: list[dict] = []
         self.messages = self
 
-    def create(self, **kwargs):
+    def stream(self, **kwargs):
         self.requests.append(copy.deepcopy(kwargs))
-        return SimpleNamespace(
+        reply = SimpleNamespace(
             stop_reason="end_turn",
             content=[SimpleNamespace(type="text", text="ok")],
-            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            usage=SimpleNamespace(
+                input_tokens=1,
+                output_tokens=1,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            ),
+            model="claude-opus-5-6",
         )
+
+        class _Stream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __iter__(self):
+                return iter(())
+
+            def get_final_message(self):
+                return reply
+
+        return _Stream()
+
+
+async def _say(agent, message: str) -> None:
+    async for _ in agent.handle_message_stream(message):
+        pass
 
 
 @pytest.fixture
@@ -67,9 +95,15 @@ def rig(tmp_path):
 
 
 def _digest(request: dict) -> str:
-    content = request["messages"][-1]["content"]
-    assert isinstance(content, list), "the turn carries no digest"
-    return content[0]["text"]
+    """The instrument-activity note of the turn this request opens, or ""."""
+    messages = request["messages"]
+    last_user = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    for m in messages[last_user:]:
+        if m["role"] == "system":
+            for block in m["content"]:
+                if block["text"].startswith(HEADING):
+                    return block["text"]
+    return ""
 
 
 async def test_the_next_turn_says_what_the_operator_did(rig):
@@ -86,28 +120,28 @@ async def test_the_next_turn_says_what_the_operator_did(rig):
             EventType.VOLUME_ACQUIRED, {"embryo_id": f"embryo_{n}", "timepoint": 12}
         )
 
-    await agent.handle_message("what did I just do?")
+    await _say(agent, "what did I just do?")
 
     request = rig.model.requests[-1]
     said = _digest(request)
     assert "- operator moved the stage to embryo_3" in said
     assert "- operator set 488 power 2% -> 5% on embryo_1" in said
     assert "- run acquired t0012 on 3 embryos" in said
-    # The user's own words follow, untouched.
-    assert request["messages"][-1]["content"][1] == {"type": "text", "text": "what did I just do?"}
+    # The user's own words are theirs alone.
+    assert {"role": "user", "content": "what did I just do?"} in request["messages"]
     # Never in the cached block.
     system = "".join(block["text"] for block in request["system"])
-    assert "instrument_activity" not in system
+    assert "Instrument activity" not in system
     assert "moved the stage" not in system
 
 
 async def test_a_turn_with_nothing_done_is_the_users_words_alone(rig):
     rig.http.post("/api/devices/stage/move", json={"x": 1.0, "y": 2.0})
-    await rig.agent.handle_message("first")
-    await rig.agent.handle_message("second")
+    await _say(rig.agent, "first")
+    await _say(rig.agent, "second")
     first, second = rig.model.requests
     assert "operator moved the stage to (1, 2) µm" in _digest(first)
-    assert second["messages"][-1]["content"] == "second"
+    assert _digest(second) == ""
 
 
 async def test_ten_nudges_are_one_line_and_the_digest_is_bounded(rig):

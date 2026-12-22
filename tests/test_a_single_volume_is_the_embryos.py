@@ -101,6 +101,17 @@ class TestForAnEmbryo:
         assert body["success"] is True and body["embryo_id"] == "embryo_2"
         assert body["message"].startswith("Acquired volume for embryo_2")
 
+    def test_the_operator_may_take_it_from_a_run_that_is_going(self):
+        # The page has asked ("A run is going... Go ahead anyway?") and been
+        # told yes. The run's refusal is for the agent's calls, not this route.
+        ex = _experiment()
+        app, agent, client = _app(ex)
+        agent.timelapse_orchestrator._status.value = "running"
+        r = app.post("/api/devices/acquire/volume", json={"embryo_id": "embryo_2"})
+        assert r.status_code == 200, r.text
+        client.acquire_volume.assert_awaited()
+        assert ex.embryos["embryo_2"].timepoints_acquired == 1
+
     def test_an_uncalibrated_embryo_is_still_refused(self):
         app, _, client = _app(_experiment(calibrated=False))
         r = app.post("/api/devices/acquire/volume", json={"embryo_id": "embryo_2"})

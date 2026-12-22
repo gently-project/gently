@@ -171,6 +171,7 @@ def read_project(
         model=model,
         max_tokens=4000,
         thinking={"type": "adaptive"},
+        output_config={"effort": "medium"},
         system=SYSTEM,
         messages=[{"role": "user", "content": p["text"] + "\n\n" + ASK}],
     )

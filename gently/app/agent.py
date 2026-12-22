@@ -17,7 +17,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import numpy as np
@@ -182,6 +182,7 @@ class MicroscopyAgent:
 
         # System prompt (rebuilt by PromptManager, stored here for save_session)
         self.system_prompt: str = ""
+        self._tools: list = []
 
         # Plan synthesis
         self.plan_synthesizer = PlanSynthesizer(
@@ -229,6 +230,9 @@ class MicroscopyAgent:
         )
         self._wake_choice_factory = None
         self._wake_choice_discard = None
+        # The wake turn in flight, so Stop can end it (stop_wake_turn).
+        self._wake_task: asyncio.Task | None = None
+        self._wake_stopped_by: str | None = None
 
         # Interaction logger for structured logging (research data collection)
         self.interaction_logger: InteractionLogger | None = None
@@ -291,6 +295,9 @@ class MicroscopyAgent:
             claude_client=self.claude,
             model=self.model,
         )
+        # In plan and resolution mode the model is sent every tool and may run
+        # only that mode's.
+        self.conversation.tool_gate = lambda name: self.prompts.tool_refusal(self.mode, name)
 
         # Initialize or resume session
         if session_id:
@@ -444,7 +451,6 @@ class MicroscopyAgent:
         self.mode = "plan"
         import gently.harness.plan_mode.tools  # noqa: F401
 
-        self._update_system_prompt()
         emit(EventType.STATUS_CHANGED, {"field": "agent_mode", "value": "plan"}, source="agent")
         logger.info("Entered plan mode")
         return "Switched to plan mode. I'm now your experimental design collaborator."
@@ -463,7 +469,6 @@ class MicroscopyAgent:
         self.mode = "resolution"
         if self.prompts:
             self.prompts.invalidate_context_cache()
-        self._update_system_prompt()
         emit(
             EventType.STATUS_CHANGED,
             {"field": "agent_mode", "value": "resolution"},
@@ -486,7 +491,6 @@ class MicroscopyAgent:
         self.mode = "run"
         if self.prompts:
             self.prompts.invalidate_context_cache()
-        self._update_system_prompt()
         emit(
             EventType.STATUS_CHANGED,
             {"field": "agent_mode", "value": "run"},
@@ -549,30 +553,47 @@ class MicroscopyAgent:
 
             self.prompts.invalidate_context_cache()
 
-        self._update_system_prompt()
         emit(EventType.STATUS_CHANGED, {"field": "agent_mode", "value": "run"}, source="agent")
         logger.info("Exited plan mode")
         return result
 
     # ===== Prompt & System Prompt =====
 
-    def _update_system_prompt(self, context_summary: str | None = None):
-        """Rebuild system prompt via PromptManager."""
-        self.system_prompt = self.prompts.update_system_prompt(
+    def _update_system_prompt(self):
+        """Build the system prompt and the tool list, once per conversation.
+
+        After a turn has been sent they are left as they are: the prompt cache
+        is keyed on them, and the current models reject a thinking block sent
+        back after either was edited. The mode and the experiment's state go
+        in the conversation instead (``_state_notes``).
+        """
+        if self.system_prompt and self.conversation.conversation_history:
+            return
+        self.system_prompt = self.prompts.update_system_prompt(self.client)
+        self._tools = self.prompts.get_tools()
+
+    def _state_notes(self, context_summary: str | None = None) -> dict[str, str]:
+        """The mode and the live state, for the turn that is starting, and
+        what was done on the instrument since the agent's last turn. Each is
+        an appended ``system`` message: the cached prompt is not touched."""
+        notes = self.prompts.state_notes(
             self.experiment,
             self.client,
             self.mode,
             context_summary,
             perceiver=getattr(self, "perceiver", None),
         )
+        activity = getattr(self, "_activity", None)
+        digest = activity.take() if activity is not None else ""
+        return {**notes, shared_view.HEADING: digest} if digest else notes
 
     def _get_active_plan_summary(self) -> str | None:
         """Delegation shim for agent bridge access."""
         return self.prompts.get_active_plan_summary()
 
-    def _get_tools_for_mode(self) -> list:
-        """Get tools for current mode."""
-        return self.prompts.get_tools_for_mode(self.mode, self._has_microscope())
+    def _get_tools(self) -> list:
+        """The tool list of this conversation (see ``_update_system_prompt``)."""
+        return self._tools
 
     def _get_cached_system_prompt(self):
         """Get cached system prompt."""
@@ -887,8 +908,8 @@ class MicroscopyAgent:
     async def attach_hardware(self):
         """Wire the agent to a now-connected microscope (idempotent).
 
-        Configures the device session (volume staging dir), registers the
-        microscope tools, and starts the live telemetry monitors. Called by the
+        Configures the device session (volume staging dir) and starts the live
+        telemetry monitors. Called by the
         device-layer watcher when the layer reaches 'ready' — so hardware brought
         up mid-session (from the launch gate or the Devices panel) becomes fully
         usable without a relaunch. The timelapse orchestrator already holds the
@@ -900,18 +921,12 @@ class MicroscopyAgent:
             await self.client.configure_device_session(str(self.store.incoming_dir))
         except Exception as e:
             logger.warning(f"configure_device_session failed on attach: {e}")
-        try:
-            from gently.harness.microscope import register_microscope_tools
-
-            register_microscope_tools(self.client)
-        except Exception as e:
-            logger.debug(f"microscope tool registration skipped on attach: {e}")
         await self._start_hardware_monitors()
 
     async def detach_hardware(self):
         """Tear down live hardware wiring when the device layer goes away.
 
-        Stops the telemetry monitors. Registered microscope tools are left in
+        Stops the telemetry monitors. The microscope tools are left in
         the schema on purpose — they return clear "not connected" errors rather
         than vanishing (which would make the model hallucinate tool calls). The
         timelapse orchestrator is kept too; its client simply reads disconnected.
@@ -1224,16 +1239,6 @@ class MicroscopyAgent:
         except Exception:
             logger.exception("Failed to publish EMBRYOS_UPDATE")
 
-    def _with_instrument_activity(self, user_message: str):
-        """The user's turn, led by what happened on the instrument since the
-        agent's last one. With the newest turn and never in the system prompt:
-        that block is cached, and this changes every turn."""
-        activity = getattr(self, "_activity", None)
-        digest = activity.take() if activity is not None else ""
-        if not digest:
-            return user_message
-        return [{"type": "text", "text": digest}, {"type": "text", "text": user_message}]
-
     def _mark_significant_action(self, action_type: str):
         """Mark that a significant action occurred (triggers auto-save)."""
         self._auto_save()
@@ -1246,50 +1251,6 @@ class MicroscopyAgent:
         )
 
     # ===== Public Message API =====
-
-    async def handle_message(self, user_message: str) -> str:
-        """
-        Main entry point for user interaction.
-
-        Parameters
-        ----------
-        user_message : str
-            Message from user
-
-        Returns
-        -------
-        str
-            Response from agent
-        """
-        if quick_response := self.conversation.try_quick_response(
-            user_message,
-            self.experiment,
-            self.mode,
-            self.enter_plan_mode,
-            self.exit_plan_mode,
-        ):
-            return quick_response
-
-        if not self.api_enabled:
-            return _NO_API_NOTICE
-
-        # Update system prompt with current state and context awareness
-        context_summary = await self.prompts.get_cached_context_summary(
-            self.experiment, self.timelapse_orchestrator, self.timeline_manager
-        )
-        self._update_system_prompt(context_summary)
-
-        # Add user message to history
-        self.conversation.conversation_history.append(
-            {"role": "user", "content": self._with_instrument_activity(user_message)}
-        )
-
-        tools = self._get_tools_for_mode()
-        cached_prompt = self._get_cached_system_prompt()
-
-        return await self.conversation.call_claude(
-            user_message, cached_prompt, tools, self.mode, self._auto_save
-        )
 
     async def handle_message_stream(self, user_message: str, autonomous: bool = False):
         """
@@ -1339,13 +1300,10 @@ class MicroscopyAgent:
             context_summary = await self.prompts.get_cached_context_summary(
                 self.experiment, self.timelapse_orchestrator, self.timeline_manager
             )
-            self._update_system_prompt(context_summary)
+            self._update_system_prompt()
+            self.conversation.begin_turn(user_message, self._state_notes(context_summary))
 
-            self.conversation.conversation_history.append(
-                {"role": "user", "content": self._with_instrument_activity(user_message)}
-            )
-
-            tools = self._get_tools_for_mode()
+            tools = self._get_tools()
             cached_prompt = self._get_cached_system_prompt()
 
             inner_gen = self.conversation.call_claude_stream(
@@ -1402,42 +1360,67 @@ class MicroscopyAgent:
                 logger.debug("on_message_callback failed for wake chunk", exc_info=True)
 
         await _emit({"type": "autonomous_start", "trigger": trigger or ""})
-        text_parts = []
-        agen = self.handle_message_stream(wake_note, autonomous=True)
-        sent_value = None
-        try:
-            while True:
-                try:
-                    if sent_value is None:
-                        chunk = await agen.__anext__()
-                    else:
-                        chunk = await agen.asend(sent_value)
-                        sent_value = None
-                except StopAsyncIteration:
-                    break
-                ctype = chunk.get("type") if isinstance(chunk, dict) else None
-                if ctype == "text":
-                    text_parts.append(chunk.get("text", ""))
-                if ctype == "choice_request":
-                    # Resolve via the operator (ASK) or auto-cancel (AUTO).
-                    sent_value = await self._resolve_wake_choice(chunk, _emit, interactive)
-                    continue  # don't re-emit the raw choice_request
-                await _emit(chunk)
-        except Exception:
-            logger.exception("run_wake_turn error")
-        finally:
+        text_parts: list[str] = []
+
+        async def _drive():
+            agen = self.handle_message_stream(wake_note, autonomous=True)
+            sent_value = None
             try:
-                # If the lock was acquired, closing the generator triggers
-                # handle_message_stream's finally, resetting _autonomous_active
-                # and releasing the turn-lock.
-                await agen.aclose()
+                while True:
+                    try:
+                        if sent_value is None:
+                            chunk = await agen.__anext__()
+                        else:
+                            chunk = await agen.asend(sent_value)
+                            sent_value = None
+                    except StopAsyncIteration:
+                        break
+                    ctype = chunk.get("type") if isinstance(chunk, dict) else None
+                    if ctype == "text":
+                        text_parts.append(chunk.get("text", ""))
+                    if ctype == "choice_request":
+                        # Resolve via the operator (ASK) or auto-cancel (AUTO).
+                        sent_value = await self._resolve_wake_choice(chunk, _emit, interactive)
+                        continue  # don't re-emit the raw choice_request
+                    await _emit(chunk)
             except Exception:
-                pass
-            await _emit({"type": "stream_end"})
+                logger.exception("run_wake_turn error")
+            finally:
+                try:
+                    # If the lock was acquired, closing the generator triggers
+                    # handle_message_stream's finally, resetting _autonomous_active
+                    # and releasing the turn-lock.
+                    await agen.aclose()
+                except Exception:
+                    pass
+
+        # A task of its own, so Stop cancels the turn and not the wake-router.
+        self._wake_stopped_by = None
+        self._wake_task = asyncio.ensure_future(_drive())
+        end: dict[str, Any] = {"type": "stream_end"}
+        try:
+            await self._wake_task
+        except asyncio.CancelledError:
+            if self._wake_stopped_by is None:
+                raise  # the router itself is going down
+            end["stopped_by"] = self._wake_stopped_by
+            logger.info("Wake turn stopped by %s", self._wake_stopped_by)
+        finally:
+            self._wake_task = None
+            await _emit(end)
         summary = "".join(text_parts).strip()
         if summary:
             logger.info("Autonomous wake turn result: %s", summary[:500])
         return summary
+
+    def stop_wake_turn(self, by: str = "") -> bool:
+        """Stop the wake turn in flight. False when there is none."""
+        task = self._wake_task
+        if task is None or task.done():
+            return False
+        self._wake_stopped_by = by or "the operator"
+        task.cancel()
+        return True
 
     async def _resolve_wake_choice(self, chunk, emit, interactive):
         """Resolve a choice_request raised during a wake turn.
@@ -1469,9 +1452,22 @@ class MicroscopyAgent:
         except asyncio.TimeoutError:
             logger.info("Wake ASK timed out (%.0fs) -> skip", ASK_TIMEOUT_SEC)
             selected = "skip"
+            # Say so: the card would otherwise sit there, answerable and ignored.
+            await emit(
+                {
+                    "type": "choice_timeout",
+                    "request_id": request_id,
+                    "text": (
+                        f"No answer in {ASK_TIMEOUT_SEC / 60:.0f} min, so Gently skipped: "
+                        f"{choice_data.get('question') or 'its proposal'}"
+                    ),
+                }
+            )
         except asyncio.CancelledError:
             # The picker future was cancelled (e.g. the operator disconnected) —
             # treat as a cancelled proposal so the turn finishes cleanly.
+            if self._wake_stopped_by is not None:
+                raise  # Stop, not a lost operator: the whole turn ends
             logger.info("Wake ASK future cancelled -> cancelled")
             selected = "cancelled"
         except Exception:
@@ -1491,10 +1487,13 @@ class MicroscopyAgent:
         context_summary = await self.prompts.get_cached_context_summary(
             self.experiment, self.timelapse_orchestrator, self.timeline_manager
         )
-        self._update_system_prompt(context_summary)
-        tools = self._get_tools_for_mode()
-        cached_prompt = self._get_cached_system_prompt()
-        return await self.conversation.get_tool_call(user_message, cached_prompt, tools)
+        self._update_system_prompt()
+        return await self.conversation.get_tool_call(
+            user_message,
+            self._get_cached_system_prompt(),
+            self._get_tools(),
+            self._state_notes(context_summary),
+        )
 
     # === Experiment Management Methods ===
 
@@ -1513,8 +1512,6 @@ class MicroscopyAgent:
                 calibration=calibration,
                 uid=embryo_data.get("uid"),
             )
-
-        self._update_system_prompt()
 
     def import_embryos_from_session(
         self,
@@ -1666,7 +1663,6 @@ class MicroscopyAgent:
             except Exception as e:
                 errors.append(f"{embryo_id}: {str(e)}")
 
-        self._update_system_prompt()
         self._mark_significant_action("embryo_import")
 
         return {
@@ -1938,92 +1934,3 @@ class MicroscopyAgent:
             (e.interval_seconds for e in active_embryos if e.interval_seconds is not None),
             default=120.0,
         )
-
-    # === Perception System Integration ===
-
-    async def check_blank_image(
-        self,
-        volume: np.ndarray,
-        embryo_id: str,
-    ) -> bool:
-        """Check if an image appears blank using Claude Vision."""
-        try:
-            volume = np.squeeze(volume)
-            max_proj = np.max(volume, axis=0) if volume.ndim == 3 else volume
-
-            if np.std(max_proj) < 1.0 or np.max(max_proj) < 10:
-                logger.warning(f"[BLANK_CHECK] {embryo_id}: Numerical check indicates blank image")
-                return True
-
-            import base64
-            import io
-
-            from PIL import Image
-
-            if max_proj.max() > 0:
-                normalized = (max_proj / max_proj.max() * 255).astype(np.uint8)
-            else:
-                return True
-
-            img = Image.fromarray(normalized)
-            buffer = io.BytesIO()
-            img.save(buffer, format="PNG")
-            b64_image = base64.b64encode(buffer.getvalue()).decode()
-
-            prompt = """\
-Look at this microscopy image. Is this a VALID microscopy image or a BLANK/CORRUPTED image?
-
-A BLANK or CORRUPTED image shows:
-- Mostly uniform gray/black with no structure
-- No visible biological features
-- Static noise only
-- Hardware artifacts (stripes, patterns) without actual sample
-
-A VALID image shows:
-- Visible biological structure (embryo, cells, etc.)
-- Even if the embryo is small or faint, there should be clear structure
-
-Respond with ONLY: VALID or BLANK"""
-
-            response = await asyncio.to_thread(
-                lambda: self.claude.messages.create(
-                    model=settings.models.fast,
-                    max_tokens=10,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": "image/png",
-                                        "data": b64_image,
-                                    },
-                                },
-                            ],
-                        }
-                    ],
-                )
-            )
-
-            block = cast(anthropic.types.TextBlock, response.content[0])
-            result = block.text.strip().upper()
-            is_blank = "BLANK" in result
-
-            if is_blank:
-                logger.warning(f"[BLANK_CHECK] {embryo_id}: Claude Vision detected blank image")
-
-            return is_blank
-
-        except (
-            anthropic.APIConnectionError,
-            anthropic.RateLimitError,
-            anthropic.APIStatusError,
-        ) as e:
-            logger.error(f"[BLANK_CHECK] Claude API error for {embryo_id}: {e}")
-            return False
-        except Exception as e:
-            logger.error(f"[BLANK_CHECK] Error checking {embryo_id}: {e}")
-            return False

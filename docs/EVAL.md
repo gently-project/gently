@@ -177,8 +177,9 @@ wake prompt's `build_perception_snapshot` reflects the replayed timepoint.
 time-scaled replay reproduces the live wake set. Also scale or virtualize the loop timers.
 
 **Step 4 — Capture wake decisions + fix trigger labels.** Add `DecisionLog` capture to the
-`call_claude_stream` (wake) path and emit `DecisionTrigger.EVENT` for wake turns (today `conversation.py`
-only writes `USER_MESSAGE` decisions from `call_claude`). This makes replayed autonomous turns diffable.
+`call_claude_stream` path and emit `DecisionTrigger.EVENT` for wake turns (today nothing in
+`conversation.py` calls `_write_production_decision`: its one caller was the non-streaming `call_claude`,
+which no code called and which is gone). This makes replayed autonomous turns diffable.
 
 **Step 5 — Optional full re-feed (C).** Add a `RecordedMicroscopeClient` whose `acquire_volume` loads
 `volumes/t{NNNN}.tif`, gating the orchestrator on for end-to-end loop testing.

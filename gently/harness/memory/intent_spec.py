@@ -365,14 +365,15 @@ async def draft_spec_with_model(
         f"Read from the sentence already: {known_line}.\n"
         f"{context}\n\n{INSTRUMENT_FACTS}\n\n"
         + (f"The researcher adds: {note}\n\n" if note else "")
-        + "Draft the spec and tactics; leave out what cannot be known."
+        + "Draft the spec and tactics; leave out what cannot be known. "
+        f"Give the draft by calling the {DRAFT_TOOL['name']} tool."
     )
     resp = await client.messages.create(
         model=model,
-        max_tokens=900,
+        max_tokens=4000,
+        output_config={"effort": "medium"},
         system=_SYSTEM,
         tools=[DRAFT_TOOL],
-        tool_choice={"type": "tool", "name": DRAFT_TOOL["name"]},
         messages=[{"role": "user", "content": user}],
     )
     for block in resp.content:

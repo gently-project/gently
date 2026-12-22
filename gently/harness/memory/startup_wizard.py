@@ -424,10 +424,11 @@ class StartupWizard:
                 resp = await asyncio.to_thread(
                     self.claude_client.messages.create,
                     model=settings.models.medium,
-                    max_tokens=150,
+                    max_tokens=2000,
+                    output_config={"effort": "low"},
                     messages=[{"role": "user", "content": prompt}],
                 )
-                summary = resp.content[0].text.strip()
+                summary = "".join(getattr(b, "text", "") for b in resp.content).strip()
             except Exception:
                 pass
 

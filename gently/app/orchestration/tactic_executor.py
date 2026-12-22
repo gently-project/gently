@@ -19,6 +19,7 @@ import logging
 from datetime import datetime
 
 from gently.app.orchestration.role_scope import resolve_scope_embryos
+from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +34,9 @@ def _roster(agent) -> list[dict]:
     return roster
 
 
-async def _apply_plan_settings(agent, structure: dict, embryo_ids: list[str]) -> None:
-    """The SPIM channel's settings, applied to exactly the embryos the run will image.
-
-    Slices and exposure are per-embryo settings the orchestrator reads off the
-    EmbryoState; the laser preset is set on the controller once for the run.
-    Mirrors what the Operate start route does, so a plan runs the same from
-    the pane, from the library and from the agent.
-    """
-    experiment = getattr(agent, "experiment", None)
-    embryos = getattr(experiment, "embryos", None) or {}
+def embryo_changes(structure: dict) -> dict:
+    """The per-embryo settings a plan's SPIM channel asks for, as the changes
+    ``ExperimentState.set_params`` takes. Only what the plan says."""
     changes: dict = {}
     if structure.get("num_slices") is not None:
         changes["num_slices"] = int(structure["num_slices"])
@@ -55,13 +49,30 @@ async def _apply_plan_settings(agent, structure: dict, embryo_ids: list[str]) ->
         for wl, pct in powers.items():
             if pct is not None:
                 changes[f"laser_power_{int(wl)}_pct"] = float(pct)
+    return changes
+
+
+async def _apply_plan_settings(
+    agent, structure: dict, embryo_ids: list[str], by: str = "tactic"
+) -> None:
+    """The SPIM channel's settings, applied to exactly the embryos the run will image.
+
+    Slices and exposure are per-embryo settings the orchestrator reads off the
+    EmbryoState; the laser preset is set on the controller once for the run.
+    Mirrors what the Operate start route does, so a plan runs the same from
+    the pane, from the library and from the agent.
+    """
+    experiment = getattr(agent, "experiment", None)
+    embryos = getattr(experiment, "embryos", None) or {}
+    changes = embryo_changes(structure)
     set_params = getattr(experiment, "set_params", None)
     for eid in embryo_ids:
         if eid not in embryos or not changes:
             continue
         if set_params is not None:
             # Through the one door: recorded and announced (PANELS.md rule 8).
-            set_params(eid, changes, by="tactic", reason="run from a saved tactic")
+            reason = "run from a saved tactic" if by == "tactic" else f"run started by the {by}"
+            set_params(eid, changes, by=by, reason=reason)
         else:
             for name, value in changes.items():
                 setattr(embryos[eid], name, value)
@@ -214,12 +225,19 @@ def close_timelapse_tactics(agent, orchestrator=None, reason: str | None = None)
     return closed
 
 
-async def execute_tactic(agent, tactic: dict) -> dict:
+async def execute_tactic(
+    agent, tactic: dict, *, by: str = "tactic", allow_uncalibrated: bool = False
+) -> dict:
     """Execute one tactic against the agent's orchestrator.
 
     Returns ``{ok, kind, embryo_ids, message}``. Never raises for an unknown
     kind or empty scope — it reports them in the result so callers can surface a
     clear message. Marks the tactic ``active`` in the Operation Plan on success.
+
+    ``by`` is who is running it ("tactic", "agent"), recorded on each embryo
+    setting the plan changes. ``allow_uncalibrated`` goes to the run's start,
+    which refuses an unfitted embryo otherwise; a refused start is ``ok: False``
+    with the reason as the message.
     """
     kind = (tactic or {}).get("kind")
     scope = (tactic or {}).get("scope")
@@ -242,7 +260,9 @@ async def execute_tactic(agent, tactic: dict) -> dict:
     message = ""
     try:
         if kind == "standing_timelapse":
-            interval = _num(structure.get("cadence_s"), _num(structure.get("interval"), 120.0))
+            interval = _num(
+                structure.get("cadence_s"), _num(structure.get("interval"), DEFAULT_CADENCE_S)
+            )
             # The whole plan, not just its cadence. A saved plan that lost its
             # channels and endings on the way to the orchestrator would run as
             # something other than what its sentence says.
@@ -251,7 +271,7 @@ async def execute_tactic(agent, tactic: dict) -> dict:
             # it takes no volumes.
             volumes = structure.get("volumes") is not False
             if volumes:
-                await _apply_plan_settings(agent, structure, embryo_ids)
+                await _apply_plan_settings(agent, structure, embryo_ids, by)
             start_kwargs: dict = {
                 "embryo_ids": embryo_ids,
                 "stop_condition": str(structure.get("stop_condition", "manual")),
@@ -271,6 +291,13 @@ async def execute_tactic(agent, tactic: dict) -> dict:
             preset = structure.get("laser_config")
             if volumes and preset:
                 start_kwargs["laser_config"] = str(preset)
+            # Which imaging paths a round takes: the plan says, and it was not
+            # passed on, so a saved two-sided plan ran on A.
+            sides = structure.get("sides")
+            if volumes and isinstance(sides, list) and sides:
+                start_kwargs["sides"] = [str(x) for x in sides]
+            if allow_uncalibrated:
+                start_kwargs["allow_uncalibrated"] = True
             message = await orchestrator.start(**start_kwargs)
             _keep_plan(agent, structure, embryo_ids, message, tactic)
             # The run knows which tactic it is, so that pausing and resuming
@@ -342,6 +369,42 @@ async def execute_tactic(agent, tactic: dict) -> dict:
     return {"ok": True, "kind": kind, "embryo_ids": embryo_ids, "message": message}
 
 
+async def start_run_as_tactic(
+    agent, tactic: dict, *, by: str, allow_uncalibrated: bool = False
+) -> dict:
+    """A run asked for in words, started the way a saved tactic is.
+
+    The agent's start tools built their own call to the orchestrator: no plan
+    settings applied, no plan kept for the pane, nothing on the session's
+    Operation Plan. This is the one path instead. ``execute_tactic`` applies
+    the plan and starts the run; a run that did start, from a tactic that was
+    not on the plan yet, is put there as active and linked to the run, so the
+    Operate pane shows what the agent started and stopping it says so.
+
+    Returns ``execute_tactic``'s result with ``started`` (a run is going
+    because of this call) and, when one was recorded, ``tactic_id``.
+    """
+    result = await execute_tactic(agent, tactic, by=by, allow_uncalibrated=allow_uncalibrated)
+    # "Timelapse already running" and "No embryos to image" come back ok.
+    result["started"] = bool(result.get("ok")) and str(result.get("message", "")).startswith(
+        "Started"
+    )
+    if not result["started"] or tactic.get("id"):
+        return result
+    try:
+        stored = append_tactic_to_plan(
+            agent,
+            {**tactic, "state": "active", "source": by, "live": {"started": when(datetime.now())}},
+        )
+    except ValueError:
+        logger.warning("could not put the %s's run on the plan", by, exc_info=True)
+        stored = None
+    if stored:
+        agent.timelapse_orchestrator._operate_tactic_ids = [stored["id"]]
+        result["tactic_id"] = stored["id"]
+    return result
+
+
 def append_tactic_to_plan(agent, tactic: dict) -> dict | None:
     """Append a (validated) tactic to the session Operation Plan and return it.
 
@@ -361,7 +424,6 @@ def append_tactic_to_plan(agent, tactic: dict) -> dict | None:
     t.setdefault("kind", "custom")
     t.setdefault("state", "planned")
     t.setdefault("name", t.get("kind", "tactic"))
-    t.setdefault("by", "operator")  # this door is Operate's; the agent's is apply_tactic
     (validated,) = _validate_tactics([t])
     plan = cs.get_operation_plan(sid) or {
         "session_id": sid,

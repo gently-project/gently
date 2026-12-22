@@ -281,6 +281,33 @@ body.chat-docked .agent-chat:not(.open) > .agent-rail { display: flex; }
 }
 @keyframes ac-spin { to { transform: rotate(360deg); } }
 
+/* ── Folded detail: the reasoning, a tool's whole result ── */
+.ac-fold { font-size: 11.5px; color: var(--text-muted); }
+.ac-fold > summary { cursor: pointer; list-style-position: inside; }
+.ac-fold > summary:hover, .ac-fold[open] > summary { color: var(--text); }
+.ac-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ac-fold-body {
+    margin: 4px 0 0; padding: 6px 10px;
+    max-height: 240px; overflow: auto;
+    white-space: pre-wrap; word-break: break-word;
+    border-left: 2px solid var(--border);
+    font: inherit;
+}
+.ac-tool-full { padding-left: 19px; }
+.ac-tool-full .ac-fold-body { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+
+/* The turn's token use: there for whoever looks, out of the way of the reply. */
+.ac-usage { align-self: flex-end; font-size: 10.5px; color: var(--text-muted); opacity: 0.75; }
+
+/* What a slash command answered. */
+.ac-turn-command .ac-content {
+    font-size: 12.5px; color: var(--text);
+    padding: 8px 12px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: rgba(127, 127, 127, 0.05);
+    overflow-x: auto;
+}
+
 /* ── System lines / notifications ───────────────────────── */
 .ac-system {
     align-self: center;

@@ -20,9 +20,11 @@ Three groups:
 """
 
 import logging
-from types import SimpleNamespace
+from dataclasses import asdict
 from typing import Any
 
+from gently.app.orchestration.tactic_executor import embryo_changes
+from gently.harness.memory.acquisition import effective_acquisition
 from gently.harness.tools.helpers import require_agent
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
 
@@ -330,35 +332,12 @@ async def mark_plan_item_status(
 # ---------------------------------------------------------------------------
 
 
-def _apply_spec_to_embryo(embryo, spec, experiment=None) -> list[str]:
-    """Write a spec's imaging settings onto one embryo.
-
-    Announced when the experiment is given, so the pane sees the change the
-    moment the agent makes it, not at the next thing that happens to redraw.
-    """
-    """Write per-embryo acquisition fields from an ImagingSpec.
-    Returns a list of human-readable changes made."""
-    applied = []
-    if spec.num_slices is not None:
-        embryo.num_slices = int(spec.num_slices)
-        applied.append(f"num_slices={spec.num_slices}")
-    if spec.exposure_ms is not None:
-        embryo.exposure_ms = float(spec.exposure_ms)
-        applied.append(f"exposure_ms={spec.exposure_ms}")
-    if spec.interval_s is not None:
-        embryo.interval_seconds = float(spec.interval_s)
-        applied.append(f"interval_s={spec.interval_s}")
-    if applied and experiment is not None:
-        experiment.notify_embryos_changed()
-    return applied
-
-
 @tool(
     name="apply_plan_acquisition_spec",
     description=(
         "Load a plan item's ImagingSpec into the experiment defaults. "
         "Sets per-embryo acquisition parameters (num_slices, exposure_ms, "
-        "interval_s) for all existing embryos and stashes the resolved "
+        "interval_s, per-line laser powers) for all existing embryos and stashes the resolved "
         "spec for future-added embryos. Optional `overrides` dict lets "
         "you skip specific fields (e.g. {'interval_s': null} to leave "
         "the current interval alone)."
@@ -393,38 +372,28 @@ async def apply_plan_acquisition_spec(
     if not spec:
         return f"Plan item '{item.title}' has no imaging spec to apply."
 
-    overrides = overrides or {}
+    # What the item means in the pane's shape (its acquisition over its flat
+    # fields), less what the caller asked to leave alone or set otherwise.
+    acq = dict(effective_acquisition(asdict(spec)) or {})
+    for key, name in (
+        ("num_slices", "num_slices"),
+        ("exposure_ms", "exposure_ms"),
+        ("interval_s", "cadence_s"),
+    ):
+        if overrides and key in overrides:
+            acq[name] = overrides[key]
+    # A brightfield-only plan has no volume settings to put on an embryo.
+    changes = embryo_changes(acq) if acq.get("volumes") is not False else {}
+    if acq.get("cadence_s") is not None:
+        changes["interval_seconds"] = float(acq["cadence_s"])
 
-    # Apply per-embryo to anything we already have
-    applied_per_embryo: list[str] = []
-    embryo_count = 0
+    # On every embryo there is, through the one door: recorded and announced.
     experiment = getattr(agent, "experiment", None)
-    if experiment and experiment.embryos:
-        for embryo in experiment.embryos.values():
-            # Build an "effective" spec respecting overrides — copy then
-            # zero out any field the caller asked us to skip.
-            eff = SimpleNamespace()
-            eff.num_slices = (
-                None
-                if "num_slices" in overrides and overrides["num_slices"] is None
-                else (overrides.get("num_slices") if "num_slices" in overrides else spec.num_slices)
-            )
-            eff.exposure_ms = (
-                None
-                if "exposure_ms" in overrides and overrides["exposure_ms"] is None
-                else (
-                    overrides.get("exposure_ms") if "exposure_ms" in overrides else spec.exposure_ms
-                )
-            )
-            eff.interval_s = (
-                None
-                if "interval_s" in overrides and overrides["interval_s"] is None
-                else (overrides.get("interval_s") if "interval_s" in overrides else spec.interval_s)
-            )
-            changes = _apply_spec_to_embryo(embryo, eff)
-            if changes and not applied_per_embryo:
-                applied_per_embryo = changes
-            embryo_count += 1 if changes else 0
+    embryo_count = 0
+    if experiment is not None and changes:
+        for eid in list(experiment.embryos):
+            experiment.set_params(eid, changes, by="agent", reason=f"plan item: {item.title}")
+            embryo_count += 1
 
     # Stash on experiment.metadata so newly added embryos can inherit
     # and so the resolution outcome survives session save/resume.
@@ -435,9 +404,9 @@ async def apply_plan_acquisition_spec(
                 "plan_item_title": item.title,
                 "strain": spec.strain,
                 "temperature_c": spec.temperature_c,
-                "num_slices": spec.num_slices,
-                "exposure_ms": spec.exposure_ms,
-                "interval_s": spec.interval_s,
+                "num_slices": changes.get("num_slices"),
+                "exposure_ms": changes.get("exposure_ms"),
+                "interval_s": changes.get("interval_seconds"),
                 "stop_condition": spec.stop_condition,
                 "detectors": list(spec.detectors) if spec.detectors else None,
                 "success_criteria": spec.success_criteria,
@@ -448,33 +417,32 @@ async def apply_plan_acquisition_spec(
         except Exception:
             pass
 
-    # Build a narratable summary for the agent to quote
+    # What the plan says of the sample and the ending, then the settings: only
+    # those that were set. A laser line with no power is nothing to set, and
+    # used to be reported as loaded.
     parts: list[str] = []
     if spec.strain:
         parts.append(f"strain={spec.strain}")
     if spec.temperature_c is not None:
         parts.append(f"temp={spec.temperature_c}°C")
-    if spec.num_slices is not None:
-        parts.append(f"{spec.num_slices} slices")
-    if spec.exposure_ms is not None:
-        parts.append(f"{spec.exposure_ms}ms exposure")
-    if spec.laser_wavelength_nm is not None:
-        laser = f"{spec.laser_wavelength_nm}nm"
-        if spec.laser_power_pct is not None:
-            laser += f" at {spec.laser_power_pct}%"
-        parts.append(laser)
-    if spec.interval_s is not None:
-        parts.append(f"every {spec.interval_s}s")
-    if spec.stop_condition:
-        parts.append(f"stop: {spec.stop_condition}")
+    for name, value in changes.items():
+        if name == "num_slices":
+            parts.append(f"{value} slices")
+        elif name == "exposure_ms":
+            parts.append(f"{value:g}ms exposure")
+        elif name == "interval_seconds":
+            parts.append(f"every {value:g}s")
+        else:  # laser_power_{wl}_pct
+            parts.append(f"{name.split('_')[2]} at {value:g}%")
+    if acq.get("stop_condition") or spec.stop_condition:
+        parts.append(f"stop: {acq.get('stop_condition') or spec.stop_condition}")
     spec_summary = ", ".join(parts) if parts else "(spec is empty)"
 
     lines = [f"Loaded spec for **{item.title}**: {spec_summary}"]
     if embryo_count:
-        lines.append(
-            f"Applied per-embryo to {embryo_count} existing embryo(s) "
-            f"(e.g. {', '.join(applied_per_embryo)})."
-        )
+        lines.append(f"Set on {embryo_count} existing embryo(s).")
+    elif not changes:
+        lines.append("The plan item has no acquisition settings to put on an embryo.")
     else:
         lines.append(
             "No embryos in the experiment yet — spec is stashed and "

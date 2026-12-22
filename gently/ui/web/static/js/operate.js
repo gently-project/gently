@@ -4330,8 +4330,8 @@ const OperateManager = (function () {
         const why = /^Started from the Operate Run step\.?$/.test(String(t.rationale || '').trim()) ? '' : (t.rationale || '');
         return `<div class="op-tcard st-${escapeHtml(state)}">` +
             `<div class="op-tcard-head"><span class="op-tcard-name">${escapeHtml(t.name || t.id)}</span>` +
-            // Whose tactic it is, when it is the agent's (the plan says: `by`).
-            (t.by === 'agent' ? '<span class="sv-chip" title="Put on the plan by the agent">agent</span>' : '') +
+            // Whose tactic it is, when it is the agent's (the plan says: `source`).
+            (t.source === 'agent' ? '<span class="sv-chip" title="Put on the plan by the agent">agent</span>' : '') +
             `<span class="op-tcard-state">${escapeHtml(state)}</span></div>` +
             (kind ? `<div class="op-tcard-kind">${escapeHtml(kind)}</div>` : '') +
             (meta.length ? `<div class="op-tcard-meta">${escapeHtml(meta.join(' · '))}</div>` : '') +

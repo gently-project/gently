@@ -186,7 +186,7 @@ async def apply_tactic(
             "tactics": [],
         }
 
-    fresh["by"] = "agent"  # the plan says whose tactic it is; Operate marks the card
+    fresh["source"] = "agent"  # whose tactic it is; Operate marks the card
     plan.setdefault("tactics", [])
     plan["tactics"].append(fresh)
     plan["updated_at"] = datetime.now(timezone.utc).isoformat()

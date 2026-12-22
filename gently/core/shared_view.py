@@ -10,7 +10,7 @@ through: a route for the operator, the tool executor for the agent,
 Two readers:
 
 - the agent: :class:`ActivityDigest` gathers what happened since its last
-  turn into a few attributed lines, handed over with the newest user turn;
+  turn into a few attributed lines, sent as one of the turn's state notes;
 - the page: ``shared-view.js`` marks the panel a ``surface`` names, live
   while the agent's tool runs and afterwards as the agent's last hand on it.
 """
@@ -55,6 +55,12 @@ SURFACE_OF_TOOL = {
     "calibrate_all_embryos": "calibration",
     "set_temperature": "temperature",
 }
+
+# The heading the digest is sent under, as one of the turn's state notes.
+HEADING = (
+    "## Instrument activity since your last turn"
+    " (from the instrument's ledger, not typed by the user: who did what)"
+)
 
 # The last finished action on each surface, for a page that loads afterwards.
 _last: dict[str, dict[str, Any]] = {}
@@ -183,7 +189,7 @@ class ActivityDigest:
             logger.exception("the activity digest could not read %s", kind)
 
     def take(self) -> str:
-        """The digest as a block of text, or ``""`` when nothing happened."""
+        """The digest as lines of text, or ``""`` when nothing happened."""
         with self._lock:
             lines, dropped, volumes = self._lines, self._dropped, self._volumes
             self._lines, self._dropped, self._volumes = {}, 0, 0
@@ -201,10 +207,6 @@ class ActivityDigest:
             elif times > 1:
                 line += f" (×{times}, the last is shown)"
             out.append(f"- {line}")
-        return (
-            "<instrument_activity>\n"
-            "From the instrument's ledger, not typed by the user: what was done on the"
-            " instrument since your last turn, and by whom.\n"
-            + "\n".join(out)
-            + "\n</instrument_activity>"
-        )
+        # The time is in the text: a note is sent only when it differs from
+        # the last one under its heading, and the same thing done twice is news.
+        return f"As of {datetime.now():%H:%M:%S}:\n" + "\n".join(out)

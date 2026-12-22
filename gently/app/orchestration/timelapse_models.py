@@ -322,15 +322,17 @@ class StopCondition:
                         target_stages=organism.STOP_CONDITIONS[lookup],
                         confirm_timepoints=confirm_timepoints,
                     )
-                raise ValueError(
-                    f"Unknown stop condition: {s}. "
-                    f"Available: manual, timepoints:N, duration:Xh, "
-                    f"{', '.join(organism.STOP_CONDITIONS.keys())}"
-                )
+                raise ValueError(f"Unknown stop condition: {s}. Available: {stop_endings()}")
 
         parts = spec.split("|")
         conditions = [_parse_single(p) for p in parts]
         return cls.composite(*conditions)
+
+
+def stop_endings() -> str:
+    """The endings a run has, as one line for whoever named one it has not."""
+    stages = ", ".join(get_organism().STOP_CONDITIONS)
+    return f"manual, timepoints:N, duration:Xh, all_test_hatched, {stages}"
 
 
 # EmbryoAcquisitionState was removed in Phase 1.5 of the consolidation.
