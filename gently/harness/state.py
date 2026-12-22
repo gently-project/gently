@@ -1121,13 +1121,10 @@ class ExperimentState:
         if not self.start_time:
             return "No active experiment"
 
-        duration = datetime.now() - self.start_time
-        hours = duration.seconds // 3600
-        minutes = (duration.seconds % 3600) // 60
+        minutes = int((datetime.now() - self.start_time).total_seconds()) // 60
 
         lines = [
-            f"Experiment Status: {self.acquisition_status}",
-            f"Duration: {hours}h {minutes}m",
+            f"Duration: {minutes // 60}h {minutes % 60}m",
             f"Embryos: {len(self.embryos)}",
             "",
             "Per-embryo status:",
