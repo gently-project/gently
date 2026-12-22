@@ -70,7 +70,8 @@ def file_session_under(
 def unfile_session(store, cs, session_id: str, project_id: str | None = None) -> bool:
     """Take a session out of one project, or out of all of them. The intent
     records for that project and its phases go too, so nothing files it back
-    on the next start. Item links stay; they say what ran."""
+    on the next start, and so do its links to that project's plan items: a
+    session outside a project serves none of its items."""
     if store is None:
         return False
     before = store.session_links(session_id)
@@ -83,6 +84,10 @@ def unfile_session(store, cs, session_id: str, project_id: str | None = None) ->
                     cs.unlink_session_campaign(session_id, cid)
             except Exception:
                 logger.debug("intent unlink failed for %s", session_id, exc_info=True)
+        for root in gone:
+            for item in cs.get_plan_items(campaign_id=root, include_children=True):
+                if session_id in (item.session_ids or []):
+                    cs.unlink_plan_item_session(item.id, session_id)
     return bool(before)
 
 

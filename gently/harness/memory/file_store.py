@@ -10,7 +10,7 @@ under a single *agent_dir* directory as YAML files, organised by domain:
         campaign.yaml                 # definition, status, session refs
         plan/
           current.yaml                # plan items list
-          history/{YYYYMMDD_HHMM}.yaml
+          history/{YYYYMMDD_HHMM}_v{N}.yaml
         templates/{name}.yaml
       projects/{id}_{slug}.yaml
       session_intents/{session_id}.yaml
@@ -1412,6 +1412,7 @@ class FileContextStore:
         Mirrors the load/persist/notify pattern of link_plan_item_session.
         Clears the back-compat scalar session_id when it matched the removed
         session (sets it to the most-recent remaining session_id, or None).
+        An item left with no session goes from in progress back to planned.
         Idempotent: returns False without writing if the session isn't linked.
         Returns True on successful removal.
         """
@@ -1426,6 +1427,9 @@ class FileContextStore:
         sids = [s for s in sids if s != session_id]
         item["session_ids"] = sids
         item["session_id"] = sids[-1] if sids else None  # back-compat: most recent remaining
+        if not sids and item.get("status") == PlanItemStatus.IN_PROGRESS.value:
+            # The link is what made it in progress; with no run left it is planned again.
+            item["status"] = PlanItemStatus.PLANNED.value
         item["updated_at"] = self._now()
         self._write_plan_items(campaign_id, items)
         self._notify_plan_change(campaign_id)
@@ -1661,6 +1665,7 @@ class FileContextStore:
         serialized_items: list[dict] = []
         for item in items:
             item_data: dict[str, Any] = {
+                "id": item.id,
                 "type": item.type.value,
                 "title": item.title,
                 "description": item.description,
@@ -1682,6 +1687,7 @@ class FileContextStore:
                 item_data["spec"] = spec_dict
 
             if item.depends_on:
+                item_data["depends_on"] = list(item.depends_on)
                 dep_indices = []
                 for dep_id in item.depends_on:
                     if dep_id in all_item_ids:
@@ -1698,6 +1704,7 @@ class FileContextStore:
         serialized_children = [self._serialize_campaign_tree(child.id) for child in children]
 
         return {
+            "id": campaign.id,
             "description": campaign.description,
             "shorthand": campaign.shorthand,
             "target": campaign.target,
@@ -1975,7 +1982,8 @@ class FileContextStore:
             "parent_version_id": parent_version_id,
             "created_at": now,
         }
-        self._write_yaml(history_dir / f"{timestamp_slug}.yaml", snapshot)
+        # The version in the name: two snapshots in one minute are two files.
+        self._write_yaml(history_dir / f"{timestamp_slug}_v{version_number}.yaml", snapshot)
         logger.info(
             f"Created plan snapshot v{version_number} ({version_id}) for campaign {campaign_id}"
         )
@@ -2063,22 +2071,85 @@ class FileContextStore:
         except Exception:
             pass
 
-        campaign = self.get_campaign(campaign_id)
-        parent_id = campaign.parent_id if campaign else None
+        # In place, under the ids it had: the sessions, notes and history filed
+        # to this project and its items point at those ids.
+        was: dict[str, dict] = {}
+        for cid in self._get_campaign_tree_ids(campaign_id):
+            for raw in self._read_plan_items_raw(cid):
+                was[raw["id"]] = raw
+            self._write_plan_items(cid, [])
+        self._restore_tree(snapshot["snapshot_json"], campaign_id, None, was)
+        self._notify_plan_change(campaign_id)
 
-        self.delete_campaign(campaign_id, cascade=True)
+        logger.info(f"Restored plan snapshot v{version_number} ({version_id}) in {campaign_id}")
+        return campaign_id
 
-        new_campaign_id = self._instantiate_template_tree(
-            snapshot["snapshot_json"],
-            parent_id=parent_id,
-            overrides={},
-        )
+    # What a snapshot does not hold of an item: what happened to it, and the
+    # fields no version records. A restore leaves them as they are.
+    _ITEM_RECORD = (
+        "status",
+        "outcome",
+        "session_id",
+        "session_ids",
+        "origin",
+        "created_at",
+        "inherit_from",
+        "estimated_days",
+        "planned_session_id",
+    )
 
-        logger.info(
-            f"Restored plan snapshot v{version_number} ({version_id}) "
-            f"-> new campaign {new_campaign_id}"
-        )
-        return new_campaign_id
+    def _restore_tree(
+        self, data: dict, campaign_id: str, parent_id: str | None, was: dict[str, dict]
+    ) -> None:
+        """Make ``campaign_id`` hold what the snapshot node says. An item or a
+        phase the snapshot names by id comes back under that id (a snapshot
+        from before ids were kept gets new ones); an item that still existed
+        keeps its status, outcome and sessions."""
+        if self._campaign_folder(campaign_id) is None:
+            self.create_campaign(
+                description=data.get("description", "Untitled"),
+                shorthand=data.get("shorthand"),
+                target=data.get("target"),
+                parent_id=parent_id,
+                campaign_id=campaign_id,
+            )
+        else:
+            self.update_campaign(
+                campaign_id,
+                description=data.get("description"),
+                shorthand=data.get("shorthand"),
+                target=data.get("target"),
+            )
+        items_data = data.get("items", [])
+        ids = [
+            self.create_plan_item(
+                campaign_id=campaign_id,
+                type=d.get("type", "imaging"),
+                title=d.get("title", "Untitled"),
+                description=d.get("description"),
+                spec=d.get("spec"),
+                phase_order=d.get("phase_order", -1),
+                references=d.get("references"),
+                item_id=d.get("id"),
+            )
+            for d in items_data
+        ]
+        items = self._read_plan_items_raw(campaign_id)
+        for raw, d in zip(items, items_data, strict=True):
+            raw["depends_on"] = list(d.get("depends_on") or []) or [
+                ids[i] for i in d.get("depends_on_indices", []) if 0 <= i < len(ids)
+            ]
+            raw.update({k: v for k, v in was.get(raw["id"], {}).items() if k in self._ITEM_RECORD})
+        self._write_plan_items(campaign_id, items)
+
+        kept = set()
+        for child in data.get("children", []):
+            child_id = child.get("id") or self._gen_id()
+            kept.add(child_id)
+            self._restore_tree(child, child_id, campaign_id, was)
+        for phase in self.get_subcampaigns(campaign_id):
+            if phase.id not in kept:
+                self.delete_campaign(phase.id, cascade=True)
 
     def _get_campaign_tree_ids(self, campaign_id: str) -> list[str]:
         ids = [campaign_id]
