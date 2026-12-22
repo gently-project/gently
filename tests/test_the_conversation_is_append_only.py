@@ -305,7 +305,7 @@ def test_after_the_api_switched_models_the_first_models_thinking_and_calls_are_d
 def test_a_loaded_conversation_carries_no_thinking_block():
     """It may be sent under another system prompt than the one it was written
     under (a new version of gently), and then every thinking block in it is a 400."""
-    saved = [
+    saved: list[dict] = [
         {"role": "user", "content": "hi"},
         {"role": "system", "content": [{"type": "text", "text": "# State\na"}]},
         {
@@ -320,3 +320,20 @@ def test_a_loaded_conversation_carries_no_thinking_block():
     loaded = SessionManager.sanitize_loaded_messages(saved)
     assert loaded[:2] == saved[:2]
     assert loaded[2]["content"] == [{"type": "text", "text": "hello"}]
+
+
+def test_a_saved_streamed_reply_loads_without_the_sdks_own_field() -> None:
+    """Conversations saved before this carried `parsed_output: null` on every
+    streamed text block, and resuming one was answered with a 400."""
+    from gently.harness.session.manager import SessionManager
+
+    saved: list[dict] = [
+        {"role": "user", "content": "hello"},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "hi", "citations": None, "parsed_output": None}],
+        },
+    ]
+    loaded = SessionManager.sanitize_loaded_messages(saved)
+    assert "parsed_output" not in loaded[1]["content"][0]
+    assert loaded[1]["content"][0]["text"] == "hi"

@@ -321,6 +321,9 @@ class SessionManager:
                 for block in content:
                     if isinstance(block, dict):
                         if block.get("type") not in ("thinking", "redacted_thinking"):
+                            # A streamed reply was saved with the SDK's own
+                            # `parsed_output: null`, which the API refuses.
+                            block.pop("parsed_output", None)
                             valid_blocks.append(block)
                     elif isinstance(block, str):
                         if block.startswith(("TextBlock(", "ToolUseBlock(")):
