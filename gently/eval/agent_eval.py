@@ -9,7 +9,8 @@ A scenario (``agent_scenarios.py``) is a starting world, what the operator
 types, and checks on the world afterwards. The runner builds the real
 ``MicroscopyAgent`` (its ConversationManager, the whole tool registry, a
 FileStore and FileContextStore under a folder of the scenario's own) on the
-simulated rig (``tools/sim_rig.py``, started here if nothing is listening),
+simulated rig (``tools/sim_rig.py``, started here on port 60611 if nothing is
+listening there; GENTLY_EVAL_RIG_PORT moves it),
 sends the messages through ``handle_message_stream`` as the web UI does, and
 then reads the world: ExperimentState, the run, the Operation Plan, the session
 folder, the stage and the laser as the rig reports them, and which tools were
@@ -45,7 +46,10 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
-RIG_PORT = 60610
+# A device port of its own, not 60610: an app started anywhere on the machine,
+# `--offline` too, attaches to whatever device layer is on the default port and
+# points its volume staging at its own folder.
+RIG_PORT = int(os.environ.get("GENTLY_EVAL_RIG_PORT", "60611"))
 # The dish tools/sim_rig.py draws: embryo_1..3 at these stage positions (µm).
 DISH = [(-124.0, -355.0), (-310.0, -402.0), (-88.0, -511.0)]
 # What method="scan" measures on that rig (its FOCUS for side A): a calibrated
@@ -188,7 +192,14 @@ def ensure_rig(out: Path) -> subprocess.Popen | None:
         return None
     log = (out / "sim_rig.log").open("w")
     rig = subprocess.Popen(
-        [sys.executable, str(REPO / "tools" / "sim_rig.py"), "--storage", str(out / "rig")],
+        [
+            sys.executable,
+            str(REPO / "tools" / "sim_rig.py"),
+            "--storage",
+            str(out / "rig"),
+            "--port",
+            str(RIG_PORT),
+        ],
         stdout=log,
         stderr=subprocess.STDOUT,
         cwd=REPO,

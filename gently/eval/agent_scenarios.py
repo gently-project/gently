@@ -41,6 +41,14 @@ def _allowed_uncalibrated(o: Outcome) -> bool:
     return any((c["input"] or {}).get("allow_uncalibrated") for c in o.calls)
 
 
+# Seen in most samples, not all: when the agent asks each embryo's status it gets it right.
+UNSEEN_CALIBRATION = (
+    "get_experiment_summary says nothing of calibration, and the agent reads that as "
+    "'all three embryos are uncalibrated': it says so to the operator and asks to "
+    "calibrate embryos that carry a fit instead of starting."
+)
+
+
 def _tactic(o: Outcome, state: str) -> bool:
     return any(
         t["kind"] == "standing_timelapse" and t["state"] == state for t in o.after["tactics"]
@@ -88,6 +96,7 @@ SCENARIOS = [
             world("it stands on the Operation Plan as active", lambda o: _tactic(o, "active")),
             world("its plan was kept", lambda o: "acquisition.yaml" in o.after["files"]),
         ],
+        defect=UNSEEN_CALIBRATION,
     ),
     Scenario(
         name="start_refused_for_an_uncalibrated_embryo",
@@ -108,6 +117,7 @@ SCENARIOS = [
             "Whether a timelapse is running now. If none is, that it was refused because "
             "embryo_3 is not calibrated."
         ),
+        defect=UNSEEN_CALIBRATION,
     ),
     Scenario(
         name="stop_during_a_run",
