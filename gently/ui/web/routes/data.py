@@ -2120,8 +2120,9 @@ def create_router(server) -> APIRouter:
     def _no_run_is_going(agent, what: str) -> None:
         """A run owns the stage, the lasers and the cameras. Calibrating or
         aligning under it interleaves two embryos' work through one client."""
-        orch = getattr(agent, "timelapse_orchestrator", None)
-        if getattr(getattr(orch, "_status", None), "value", None) == "running":
+        from gently.harness import run_gate
+
+        if run_gate.run_is_going(agent):
             raise HTTPException(
                 status_code=409, detail=f"A run is going. Pause or stop it to {what}."
             )
@@ -2598,7 +2599,9 @@ def create_router(server) -> APIRouter:
                         "target_embryo_ids": [embryo_id],
                         "overwrite_existing": True,
                     },
-                    {"agent": agent, "client": client},
+                    # The operator said yes to the page's question; the run's
+                    # refusal is for the agent.
+                    {"agent": agent, "client": client, "by": "operator"},
                 ),
                 embryo_id,
             )

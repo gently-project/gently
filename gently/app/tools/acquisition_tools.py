@@ -95,6 +95,7 @@ above/below the embryo. This is useful for segmentation without needing to recal
 Set to None to use calibrated range.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Acquire volume of embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample(
@@ -339,6 +340,7 @@ The piezo position is determined by priority:
 If embryo has no focus data for the requested galvo_position, consider running fine_focus first.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Take a lightsheet image of embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample(
@@ -471,6 +473,7 @@ web viewer (live image strip) for everyone watching. Much more efficient than
 capturing one at a time.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Take lightsheet of all embryos", {}),
         ToolExample("Capture all embryos", {}),

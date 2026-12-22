@@ -118,6 +118,7 @@ view with SAM markers pre-placed. User adds/removes markers, cycles each marker'
 with their roles in the experiment.""",
     category=ToolCategory.DETECTION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Find all embryos", {}),
         ToolExample("Detect embryos automatically", {}),
@@ -297,6 +298,7 @@ Use when automatic detection missed embryos, or when the user wants to add embry
 the role assigned in the map view; existing embryos remain untouched.""",
     category=ToolCategory.DETECTION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Let me mark embryos manually", {}),
         ToolExample("I want to click on embryos", {}),
@@ -481,6 +483,7 @@ Use when user wants to see where embryos are visually (e.g., "show me the embryo
 (non-skipped) embryo positions. Image is saved to detection_results/.""",
     category=ToolCategory.DETECTION,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Show me the embryos", {}),
         ToolExample("Display embryo positions", {}),

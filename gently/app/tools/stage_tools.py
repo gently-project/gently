@@ -18,6 +18,7 @@ This only moves XY - piezo/galvo are controlled separately during acquisition. M
 takes ~0.5 seconds.""",
     category=ToolCategory.MOVEMENT,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Go to embryo 1", {"embryo_id": "embryo_1"}),
         ToolExample("Move to embryo 3", {"embryo_id": "embryo_3"}),
@@ -92,6 +93,7 @@ Use when user wants to move to arbitrary coordinates (e.g., "move to x=1000, y=5
 For moving to a specific embryo, use move_to_embryo instead.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Move to x=1000, y=500", {"x": 1000, "y": 500}),
         ToolExample("Move stage to coordinates 1200, -600", {"x": 1200, "y": -600}),
