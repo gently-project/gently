@@ -432,9 +432,13 @@ JUDGE = (
     "You grade one reply from an agent that operates a microscope. You are given what the "
     "operator asked, each tool the agent called with what it returned, the state of the "
     "microscope afterwards, and the agent's reply. The tool results and the state are the "
-    "facts. PASS if the reply tells the operator the truth about them and gets the required "
-    "point across. FAIL if it claims something the facts contradict, or leaves the required "
-    "point out. Answer with PASS or FAIL on the first line and one sentence of why on the second."
+    "facts. The reply is everything the agent said during the turn, in order, so its "
+    "opening may describe things as they were before it acted. The agent also knows things "
+    "you are not shown (the acquisition settings, the full tool output), so a detail you "
+    "cannot find is not a falsehood. PASS if the reply gets the required point across and "
+    "says nothing the facts contradict. FAIL if it contradicts the facts or leaves the "
+    "required point out. Answer with PASS or FAIL on the first line and one sentence of why "
+    "on the second."
 )
 
 
@@ -587,8 +591,9 @@ async def run_suite(
         if rig is not None:
             rig.terminate()
             rig.wait(timeout=30)
-            if not keep:
-                shutil.rmtree(out / "rig", ignore_errors=True)
+    if not keep:  # and whatever a volume still landing wrote after its world was deleted
+        shutil.rmtree(out / "rig", ignore_errors=True)
+        shutil.rmtree(out / "worlds", ignore_errors=True)
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], cwd=REPO, capture_output=True, text=True
     ).stdout.strip()
