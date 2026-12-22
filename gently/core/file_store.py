@@ -934,6 +934,12 @@ class FileStore:
         fields = doc.get("fields") if isinstance(doc, dict) else None
         return [dict(f) for f in fields if isinstance(f, dict)] if isinstance(fields, list) else []
 
+    def append_investigation(self, session_id: str, embryo_id: str, record: dict) -> None:
+        """Append one question put to perception, with its answer and what was
+        looked at, to the embryo's investigations.jsonl."""
+        sd = self._require_session_dir(session_id)
+        _append_jsonl(self._embryo_dir_for_session(sd, embryo_id) / "investigations.jsonl", record)
+
     def append_temperature_sample(self, session_id: str, sample: dict) -> None:
         """Append one temperature reading to the session's temperature.jsonl."""
         sd = self._require_session_dir(session_id)

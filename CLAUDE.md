@@ -154,6 +154,7 @@ D:/Gently3/
           frames/NNN_{kind}_....tif        # the exposures, unscaled
           plots/NNN_{kind}.png             # focus curves, montage, summary
         predictions.jsonl                  # per-timepoint summary
+        investigations.jsonl               # questions put to perception: the answer, what it looked at, what it cost
         ground_truth.yaml                  # human annotations
         timelapse.mp4
         volumes/t{NNNN}.tif
