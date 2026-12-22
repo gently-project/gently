@@ -2253,6 +2253,7 @@ function renderProjectHeader() {
         ${state.editHead
             ? `<div class="pj-headform"><input data-field="description" value="${attr(c.description)}" placeholder="What does the project ask? One line."><div class="pj-act"><button data-action="head-save">Save</button><button data-action="head-cancel">Cancel</button></div></div>`
             : `<div class="pj-q">${esc(c.description || '')}${c.target ? `<small>${esc(c.target)}</small>` : ''}</div>`}
+        ${c.summary && !state.editHead ? `<div class="pj-prose" style="white-space:pre-wrap;margin:6px 0 2px">${esc(c.summary)}</div>` : ''}
         <div class="pj-facets">
             <span class="pj-k">Strains</span>
             <div class="pj-vals">${strains.map(s => refChip(s, true)).join('')}<button class="pj-add" data-action="search-open" data-as="strain">+ add</button></div>

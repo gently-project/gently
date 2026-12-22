@@ -49,6 +49,8 @@ class TestToolSelection:
         plan_tool_names = {t["name"] for t in plan_tools}
         assert "create_campaign" in plan_tool_names, "plan mode offered nothing to check"
         allowed = {
+            "write_plan",
+            "write_imaging_spec",
             "create_campaign",
             "create_plan_item",
             "update_plan_item",

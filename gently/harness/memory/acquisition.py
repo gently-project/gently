@@ -125,6 +125,8 @@ def structure_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         "num_slices": payload.get("num_slices") if volumes else None,
         "exposure_ms": payload.get("exposure_ms") if volumes else None,
         "laser_config": (payload.get("laser_config") or None) if volumes else None,
+        # The pane sends sides only when a round takes side B; side A is the rest.
+        "sides": list(payload.get("sides") or ["A"]) if volumes else ["A"],
         "laser_powers": {str(k): v for k, v in dict(powers).items()}
         if volumes and powers
         else None,

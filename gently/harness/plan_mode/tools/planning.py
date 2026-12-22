@@ -8,6 +8,7 @@ and their dependencies.
 
 import dataclasses
 import json
+import re
 
 from ...tools.registry import ToolCategory, ToolExample, tool
 
@@ -100,9 +101,9 @@ async def create_campaign(
 @tool(
     name="create_plan_item",
     description=(
-        "Create a plan item — a single task in the experimental plan. "
-        "Types: 'imaging' (with imaging_spec), 'bench' (with bench_spec), "
-        "'genetics', 'analysis', 'decision_point'. "
+        "Add something to a plan that is not a run on the microscope: 'bench', "
+        "'genetics', 'analysis' or 'decision_point'. An acquisition goes through "
+        "write_imaging_spec, which writes it in the shape the Operate pane runs. "
         "Use depends_on to set dependencies on other plan item IDs. "
         "Use phase_number (e.g. 1) to add the item to a specific phase "
         "instead of looking up the subcampaign ID. "
@@ -117,21 +118,13 @@ async def create_campaign(
     category=ToolCategory.UTILITY,
     examples=[
         ToolExample(
-            user_query="Add a pilot imaging session to phase 1",
+            user_query="We need to thaw the strain before any of this",
             tool_input={
-                "campaign_id": "phase1_id",
-                "type": "imaging",
-                "title": "Pilot — rab-3p::GFP visibility test",
-                "spec": {
-                    "strain": "OH904",
-                    "reporter": "rab-3p::GFP",
-                    "num_slices": 80,
-                    "exposure_ms": 10.0,
-                    "interval_s": 180,
-                    "stop_condition": "pretzel",
-                    "num_embryos": 4,
-                    "success_criteria": "Nerve ring visible in ≥3/4 embryos",
-                },
+                "campaign_id": "plan_id",
+                "type": "bench",
+                "title": "Thaw and expand OH904",
+                "description": "Two generations at 20 °C before the first mount.",
+                "estimated_days": 5,
             },
         ),
     ],
@@ -373,6 +366,286 @@ async def get_plan_item_tool(
 
 
 # ---------------------------------------------------------------------------
+# The free-form plan: prose, and imaging specs the pane runs as written
+# ---------------------------------------------------------------------------
+
+_SIDES = {"A": ["A"], "B": ["B"], "AB": ["A", "B"]}
+# shortcut: the diSPIM's Laser config-group presets, by the lines they route. The
+# start route hands the name to the controller as it is, so it has to be one of
+# these. Ask the device layer for its presets once plan mode can reach it.
+_PRESETS = {("488",): "488 only", ("561",): "561 only", ("488", "561"): "488 and 561"}
+
+
+def _plan_of(store, ref: str | None):
+    """The plan a reference means: a project by id, short name or title, a phase,
+    or any item of it. None when it names nothing."""
+    if not ref:
+        return None
+    campaign = store.resolve_campaign(str(ref))
+    if campaign is None:
+        item = store.resolve_plan_item(str(ref))
+        if item is not None:
+            campaign = store.get_campaign(item.campaign_id)
+    return campaign
+
+
+@tool(
+    name="write_plan",
+    description=(
+        "Write a plan's thinking: a title and prose, as long or as short as the "
+        "question deserves. One call starts a plan; with `plan` it rewrites the "
+        "title or prose of one that exists. A plan needs nothing else to exist: "
+        "no phases, no items. Returns the plan id that write_imaging_spec and "
+        "create_plan_item take."
+    ),
+    category=ToolCategory.UTILITY,
+)
+async def write_plan(
+    title: str,
+    prose: str | None = None,
+    plan: str | None = None,
+    context: dict | None = None,
+) -> str:
+    """Start a plan, or rewrite its title and prose.
+
+    Parameters
+    ----------
+    title : str
+        What the plan asks or does, in one line, in the researcher's words.
+    prose : str
+        The thinking: why, what is assumed, what would change the plan, what to
+        look at afterwards. Plain paragraphs. Leave out what the researcher
+        already knows.
+    plan : str
+        An existing plan to rewrite (id, short name or title). Leave out to
+        start a new one.
+    """
+    agent = context.get("agent") if context else None
+    store = getattr(agent, "context_store", None)
+    if not store:
+        return "Error: Context store not available"
+    if plan:
+        campaign = _plan_of(store, plan)
+        if campaign is None:
+            return f"No plan '{plan}'. Leave `plan` out to start a new one."
+        store.update_campaign(campaign.id, description=title, summary=prose)
+        return f"Rewrote plan '{title}' (id: {campaign.id})"
+    cid = store.create_campaign(description=title, summary=prose)
+    return f"Started plan '{title}' (id: {cid})"
+
+
+@tool(
+    name="write_imaging_spec",
+    description=(
+        "Write one runnable imaging spec: a name, who it is for, and the acquisition "
+        "exactly as Devices › Operate runs it. 'Set up on Devices' opens it in the pane "
+        "unchanged and a run started from it is recorded in the same shape. With no "
+        "`plan` this one call is the whole plan: a project named after the spec is "
+        "made to hold it. With `item` it revises a spec that exists. Leave the laser "
+        "preset or a power out and the rig's own stands when the run starts. A spec "
+        "the rig could not run is refused, with the reason."
+    ),
+    category=ToolCategory.UTILITY,
+    examples=[
+        ToolExample(
+            user_query="Just look at the new strain tonight",
+            tool_input={
+                "name": "First look at the new strain",
+                "notes": "One pass to see where the reporter is and how bright.",
+                "num_embryos": 4,
+                "cadence_s": 300,
+                "stop_condition": "timepoints:1",
+                "laser_config": "488 only",
+                "laser_powers": {"488": 3},
+            },
+        ),
+    ],
+)
+async def write_imaging_spec(
+    name: str,
+    cadence_s: float,
+    stop_condition: str,
+    plan: str | None = None,
+    item: str | None = None,
+    notes: str | None = None,
+    strain: str | None = None,
+    num_embryos: int | None = None,
+    temperature_c: float | None = None,
+    start_stage: str | None = None,
+    volumes: bool = True,
+    sides: str = "A",
+    num_slices: int = 50,
+    exposure_ms: float = 10.0,
+    laser_config: str | None = None,
+    laser_powers: dict | None = None,
+    overview_every_rounds: int | None = None,
+    phase_number: int | None = None,
+    context: dict | None = None,
+) -> str:
+    """Write an imaging spec in the acquisition structure the Operate pane edits.
+
+    Parameters
+    ----------
+    name : str
+        What this run is, as the researcher would say it: "N2 at 25 °C, to hatching".
+    cadence_s : float
+        Seconds between rounds; a round images every embryo once. 180 is every 3 min.
+    stop_condition : str
+        How the run ends, one of: manual | timepoints:N | duration:Nh | hatching |
+        hatching+N (N more timepoints once hatched) | comma | all_test_hatched.
+        These are the endings the pane holds. Any other stage is not an ending the
+        rig can be given: pick the nearest of these and say the stage in `notes`.
+    plan : str
+        The plan this belongs to (id, short name or title). Leave out when this
+        spec is the whole plan.
+    item : str
+        An existing spec to revise (its id). Its other fields are kept.
+    notes : str
+        Prose for this spec: why these settings, what was assumed, what to watch.
+    strain : str
+        Scope: the strain this spec is for. Leave out when it is not known yet.
+    num_embryos : int
+        Scope: how many embryos the run images.
+    temperature_c : float
+        Scope: the temperature the run is held at, when it matters.
+    start_stage : str
+        Scope: the stage to start from (bean, comma, 1.5fold, 2fold, pretzel). The
+        person starts the run; this is when.
+    volumes : bool
+        False is a brightfield-only run: one frame of the field per round on the
+        bottom camera, no SPIM volumes, no laser.
+    sides : str
+        The imaging paths each round takes a volume from: A, B, or AB for both views.
+    num_slices : int
+        Z slices per volume. 50 is the pane's own default.
+    exposure_ms : float
+        SPIM exposure per slice. 10 is the pane's own default.
+    laser_config : str
+        The laser preset, which lines a volume is lit by: "488 only", "561 only"
+        or "488 and 561".
+    laser_powers : dict
+        Percent per line, e.g. {"488": 3, "561": 10}. Each line has its own bounds.
+    overview_every_rounds : int
+        Take a brightfield overview of the field every N rounds, under the LED.
+        Leave out for none.
+    phase_number : int
+        Only when the plan has phases: the phase this spec sits in.
+    """
+    from dataclasses import asdict
+
+    from .validation import acquisition_problems
+
+    agent = context.get("agent") if context else None
+    store = getattr(agent, "context_store", None)
+    if not store:
+        return "Error: Context store not available"
+
+    from gently.harness.memory.acquisition import describe_acquisition, stop_spec_from_words
+
+    if isinstance(laser_powers, str):
+        try:
+            laser_powers = json.loads(laser_powers)
+        except (json.JSONDecodeError, TypeError):
+            return 'laser_powers must be an object, e.g. {"488": 3}'
+    try:
+        cadence = float(cadence_s)
+        cadence = int(cadence) if cadence == int(cadence) else cadence
+        volumes = str(volumes).lower() not in ("false", "0", "no")
+        side_list = _SIDES.get(str(sides).upper().replace("+", "").replace(",", ""))
+        if side_list is None:
+            return f"sides must be A, B or AB, not '{sides}'"
+        powers = {str(int(float(k))): float(v) for k, v in (laser_powers or {}).items()}
+        if laser_config:
+            lines = tuple(sorted(set(re.findall(r"\d{3}", str(laser_config)))))
+            if lines not in _PRESETS:
+                return f"No laser preset '{laser_config}': it is one of {sorted(_PRESETS.values())}"
+            laser_config = _PRESETS[lines]
+        every = int(overview_every_rounds) if overview_every_rounds else None
+        # The pane reads an absent count as its default, so the default is written.
+        slices = int(num_slices) if num_slices is not None else 50
+        exposure = float(exposure_ms) if exposure_ms is not None else 10.0
+        embryos = int(num_embryos) if num_embryos is not None else None
+        temp = float(temperature_c) if temperature_c is not None else None
+    except (TypeError, ValueError) as exc:
+        return f"A setting is not a number: {exc}"
+
+    # The keys and their order are `toStructure`'s in acquisition-plan.js, so
+    # the pane reads this and writes back the same thing.
+    structure: dict = {
+        "cadence_s": cadence,
+        "interval": cadence,
+        "stop_condition": stop_spec_from_words(stop_condition) or str(stop_condition).strip(),
+        "condition_value": None,
+        "monitoring_mode": "idle",
+        "num_slices": slices if volumes else None,
+        "exposure_ms": exposure if volumes else None,
+        "laser_config": (laser_config or None) if volumes else None,
+        "sides": side_list if volumes else ["A"],
+        "laser_powers": (powers or None) if volumes else None,
+        "bf": None,
+        "volumes": volumes,
+        "stop_conditions": None,
+    }
+    if every or not volumes:
+        structure["bf"] = {
+            "enabled": True,
+            "every_seconds": (every or 1) * cadence if volumes else cadence,
+            "position": None,
+            "exposure_ms": None,
+            "light": "led",
+        }
+    errors, warnings = acquisition_problems(structure)
+    if errors or warnings:
+        return "Not written, the rig could not run this as it stands: " + " ".join(
+            errors + warnings
+        )
+
+    scope = {
+        "strain": strain,
+        "num_embryos": embryos,
+        "temperature_c": temp,
+        "start_stage": start_stage,
+    }
+    scope = {k: v for k, v in scope.items() if v is not None}
+
+    if item:
+        existing = store.resolve_plan_item(str(item))
+        if existing is None or existing.type.value != "imaging":
+            return f"No imaging spec '{item}'"
+        spec = asdict(existing.imaging_spec) if existing.imaging_spec else {}
+        spec.update(scope)
+        spec["acquisition"] = structure
+        store.update_plan_item(item_id=existing.id, title=name, description=notes, spec=spec)
+        item_id, verb = existing.id, "Revised"
+        campaign = store.get_campaign(existing.campaign_id)
+    else:
+        if plan:
+            campaign = _plan_of(store, plan)
+            if campaign is None:
+                return f"No plan '{plan}'. Leave `plan` out and this spec is its own plan."
+        else:
+            campaign = store.get_campaign(store.create_campaign(description=name))
+        target = campaign
+        if phase_number is not None:
+            target = store.get_nth_subcampaign(campaign.id, phase_number)
+            if target is None:
+                return f"The plan has no phase {phase_number}; leave phase_number out."
+        item_id = store.create_plan_item(
+            campaign_id=target.id,
+            type="imaging",
+            title=name,
+            description=notes,
+            spec={**scope, "acquisition": structure},
+            status="planned" if getattr(agent, "mode", None) == "plan" else "proposed",
+            origin="agent",
+        )
+        verb = "Wrote"
+    said = describe_acquisition(structure, embryos)
+    where = f" in plan {campaign.id}" if campaign else ""
+    return f"{verb} imaging spec '{name}' (id: {item_id}){where}. The pane will read: {said}"
+
+
+# ---------------------------------------------------------------------------
 # Plan Review
 # ---------------------------------------------------------------------------
 
@@ -403,9 +676,11 @@ async def propose_plan(
         return "Error: Context store not available"
 
     store = agent.context_store
-    campaign = store.resolve_campaign(campaign_id)
+    campaign = _plan_of(store, campaign_id)
     if not campaign:
         return f"Campaign '{campaign_id}' not found. Try a shorthand, name, or UUID."
+    if campaign.parent_id and hasattr(store, "root_campaign_id"):
+        campaign = store.get_campaign(store.root_campaign_id(campaign.id)) or campaign
     campaign_id = campaign.id
 
     lines = []
@@ -416,6 +691,8 @@ async def propose_plan(
     if campaign.target:
         lines.append(f" Goal: {campaign.target}")
     lines.append(f"{'=' * 55}")
+    if campaign.summary:
+        lines.append(campaign.summary)
     lines.append("")
 
     # Get phases (sub-campaigns)
@@ -484,6 +761,16 @@ def _format_plan_item(item, store, task_num: str = "") -> str:
             details.append(f"   Strain: {spec.strain}")
             if spec.reporter:
                 details[-1] += f" ({spec.reporter})"
+        from gently.harness.memory.acquisition import (
+            describe_acquisition,
+            effective_acquisition,
+        )
+
+        if spec.start_stage:
+            details.append(f"   From: {spec.start_stage}")
+        if spec.acquisition:
+            acq = effective_acquisition(dataclasses.asdict(spec))
+            details.append(f"   Acquisition: {describe_acquisition(acq, spec.num_embryos)}")
         params = []
         if spec.num_slices:
             params.append(f"{spec.num_slices} slices")
@@ -538,6 +825,9 @@ def _format_plan_item(item, store, task_num: str = "") -> str:
             cite = r.get("citation", "")
             ref_strs.append(f"{tag} {cite}")
         details.append(f"   Refs: {'; '.join(ref_strs)}")
+
+    if item.description:
+        details.insert(0, f"   {item.description}")
 
     if details:
         return line + "\n" + "\n".join(details)
@@ -1083,9 +1373,11 @@ async def export_plan(
         return "Error: Context store not available"
 
     store = agent.context_store
-    campaign = store.resolve_campaign(campaign_id)
+    campaign = _plan_of(store, campaign_id)
     if not campaign:
         return f"Campaign '{campaign_id}' not found. Try a shorthand, name, or UUID."
+    if campaign.parent_id and hasattr(store, "root_campaign_id"):
+        campaign = store.get_campaign(store.root_campaign_id(campaign.id)) or campaign
     campaign_id = campaign.id
 
     lines = []

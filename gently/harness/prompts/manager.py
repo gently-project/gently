@@ -147,6 +147,8 @@ class PromptManager:
             return [t for t in all_tools if t["name"] in resolution_tool_names]
         if mode == "plan":
             plan_tool_names = {
+                "write_plan",
+                "write_imaging_spec",
                 "create_campaign",
                 "create_plan_item",
                 "update_plan_item",
