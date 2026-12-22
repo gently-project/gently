@@ -631,6 +631,26 @@ td.slog-proj { overflow: visible; position: relative; }
 .embryo-thumb.is-scrubbing img, .embryo-thumb.is-scrubbing .u16-c { cursor: ew-resize; }
 
 /* Light dose against the budget */
+/* What perception was asked: the answer on a line, the rest behind it. */
+.asked { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.asked summary { cursor: pointer; }
+.asked-one > summary { display: flex; align-items: baseline; gap: 6px; }
+/* flex takes the summary's own marker away: say it opens. */
+.asked-one > summary::before { content: '▸'; color: var(--text-muted); font-size: 10px; }
+.asked-one[open] > summary::before { content: '▾'; }
+.asked-t, .asked-when, .asked-looks > summary { color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.asked-answer { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked-one[open] > summary .asked-answer { white-space: normal; }
+.asked-body { margin: 4px 0 8px; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-muted); }
+.asked-body p, .asked-body ul { margin: 4px 0; }
+.asked-body ul { padding-left: 16px; }
+.asked-q { font-style: italic; }
+.asked-action { color: var(--text); }
+.asked-look { margin: 6px 0; }
+.asked-look pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; max-height: 160px; overflow: auto; }
+.asked-look.is-error pre { color: var(--accent-red); }
+.asked-why { font-style: italic; }
+
 .dose { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
 .dose-bar { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; margin-top: 3px; }
 .dose-bar span { display: block; height: 100%; background: var(--accent-green); }

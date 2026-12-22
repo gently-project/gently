@@ -985,6 +985,10 @@ def create_router(server) -> APIRouter:
             except Exception:
                 preds = []
             last = preds[-1] if preds else None
+            try:
+                asked = store.get_investigations(sid, eid)
+            except Exception:
+                asked = []
             st = states.get(eid) or {}
             pos = e.get("position_coarse") or (
                 {"x": e.get("position_x"), "y": e.get("position_y")}
@@ -1017,6 +1021,9 @@ def create_router(server) -> APIRouter:
                         }
                         for p in preds
                     ],
+                    # What perception was asked about this embryo, as recorded:
+                    # the page draws the record, whatever the question was.
+                    "investigations": asked,
                 }
             )
         from gently.app.brightfield import overview_frames
