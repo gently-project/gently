@@ -38,7 +38,11 @@ def store(tmp_path):
 
 def _experiment():
     ex = ExperimentState()
-    ex.add_embryo("embryo_1", position={"x": 0.0, "y": 0.0}, calibration={"galvo_center": 0.0})
+    ex.add_embryo(
+        "embryo_1",
+        position={"x": 0.0, "y": 0.0},
+        calibration={"galvo_center": 0.0, "slope_um_per_deg": 50.0},
+    )
     return ex
 
 

@@ -34,6 +34,7 @@ from gently.core.imaging import (
     normalize_to_uint8,
     projection_three_view,
 )
+from gently.harness import calibration_gate
 from gently.harness.error_log import GlobalErrorLog
 from gently.harness.roles import DEFAULT_ROLE
 from gently.harness.state import EmbryoState
@@ -88,6 +89,15 @@ def reporter_pseudo_stage(intensity_level: str | None, has_hatched: bool) -> str
 # The most a laser line may stand at when a run begins and the plan gives it
 # no power of its own. GENTLY_UNPLANNED_LASER_MAX_PCT changes it.
 UNPLANNED_POWER_AT_MOST_PCT = float(os.environ.get("GENTLY_UNPLANNED_LASER_MAX_PCT", "10"))
+
+
+class RunRefused(RuntimeError):
+    """`start` would not start this run, and the message says why and what to do.
+
+    Raised, not returned: every caller of `start` (the Operate route, the
+    saved-tactic executor, the agent's tools) carries on after a returned
+    string as if a run were going, and a refused run must not read as one.
+    """
 
 
 class TimelapseOrchestrator:
@@ -288,6 +298,7 @@ class TimelapseOrchestrator:
         volumes: bool = True,
         laser_config: str | None = None,
         sides: list[str] | tuple[str, ...] | None = None,
+        allow_uncalibrated: bool = False,
     ) -> str:
         """
         Start timelapse in background
@@ -321,11 +332,22 @@ class TimelapseOrchestrator:
             The laser preset every volume of the run routes ("488 only",
             "488 and 561", ...). None leaves it to the volume plan's default.
             Per-line power is the embryo's (``laser_power_<nm>_pct``).
+        allow_uncalibrated : bool
+            Image embryos that carry no fit, on invented scan geometry. Off
+            unless someone says so: see ``gently.harness.calibration_gate``.
 
         Returns
         -------
         str
             Status message
+
+        Raises
+        ------
+        RunRefused
+            A volume run that names an embryo with no calibration, or that
+            would turn on a laser line left high by hand. Checked here, in
+            the one door every start goes through, so that no caller (a
+            route, a tool, a saved tactic) can start a run past them.
         """
         if self._status == TimelapseStatus.RUNNING:
             return (
@@ -352,12 +374,6 @@ class TimelapseOrchestrator:
                 bf=bf,
                 stop_conditions=stop_conditions,
             )
-        self._volumes = True
-        self._run_stop = None
-        self._laser_config = str(laser_config) if laser_config else None
-        self._sides = self._normalise_sides(sides)
-        self._no_b_said = set()
-
         # Get embryo list
         if not embryo_ids:
             embryo_ids = [e.id for e in self.experiment.embryos.values() if not e.should_skip]
@@ -369,6 +385,27 @@ class TimelapseOrchestrator:
         missing = [eid for eid in embryo_ids if eid not in self.experiment.embryos]
         if missing:
             return f"Embryos not found: {missing}"
+
+        # The two things a volume run is refused for, before anything of the
+        # run is set. They were checked by the Operate route alone, and the
+        # agent's tools started runs past both.
+        run_sides = self._normalise_sides(sides)
+        if not allow_uncalibrated:
+            unfitted = calibration_gate.uncalibrated(self.experiment.embryos, embryo_ids, run_sides)
+            if unfitted:
+                raise RunRefused(calibration_gate.refusal_detail(unfitted))
+        high = await self.left_high_by_hand(
+            str(laser_config) if laser_config else None,
+            [self.experiment.embryos[eid] for eid in embryo_ids],
+        )
+        if high:
+            raise RunRefused(high)
+
+        self._volumes = True
+        self._run_stop = None
+        self._laser_config = str(laser_config) if laser_config else None
+        self._sides = run_sides
+        self._no_b_said = set()
 
         # Initialize timelapse runtime state on EmbryoState references.
         # No separate state object — orchestrator and agent share the same

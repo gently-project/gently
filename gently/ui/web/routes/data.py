@@ -11,6 +11,7 @@ import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from gently.app.orchestration.timelapse import RunRefused
 from gently.app.orchestration.timelapse_models import BfOverview
 from gently.harness import calibration_gate
 from gently.ui.web.auth import require_control
@@ -2772,7 +2773,9 @@ def create_router(server) -> APIRouter:
         if stored is None:
             raise HTTPException(status_code=503, detail="No session to attach the tactic to")
         try:
-            result = await execute_tactic(agent, stored)
+            result = await execute_tactic(
+                agent, stored, allow_uncalibrated=bool(payload.get("allow_uncalibrated"))
+            )
         except Exception as exc:
             logger.exception("run-tactic execution failed")
             raise HTTPException(status_code=502, detail=f"tactic execution failed: {exc}") from exc
@@ -3642,8 +3645,12 @@ def create_router(server) -> APIRouter:
                 high = await high
             if isinstance(high, str) and high:
                 raise HTTPException(status_code=409, detail=high)
+        if payload.get("allow_uncalibrated"):
+            start_kwargs["allow_uncalibrated"] = True
         try:
             result = await orchestrator.start(**start_kwargs)
+        except RunRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("Timelapse start failed")
             raise HTTPException(status_code=502, detail=f"timelapse start failed: {exc}") from exc

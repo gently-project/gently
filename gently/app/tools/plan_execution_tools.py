@@ -24,10 +24,10 @@ logger = logging.getLogger(__name__)
 @tool(
     name="execute_plan_item",
     description=(
-        "Execute a planned imaging item — resolve its spec, configure "
-        "acquisition parameters, enable detectors, link the session, and "
-        "start the timelapse. Accepts item references like '1.3', 'task 3', "
-        "or a UUID."
+        "Execute a planned imaging item — resolve its spec, apply its "
+        "acquisition plan, start the timelapse, and link the session. Every "
+        "embryo it images must be calibrated; an uncalibrated one refuses "
+        "the start. Accepts item references like '1.3', 'task 3', or a UUID."
     ),
     category=ToolCategory.EXPERIMENT,
     requires_microscope=True,
@@ -41,9 +41,14 @@ logger = logging.getLogger(__name__)
 async def execute_plan_item(
     item_ref: str,
     embryo_ids: list[str] | None = None,
+    allow_uncalibrated: bool = False,
     context: dict | None = None,
 ) -> str:
-    """Execute a planned imaging item."""
+    """Execute a planned imaging item.
+
+    ``allow_uncalibrated`` images embryos that have no fit, on invented scan
+    geometry. Only when the operator has asked for exactly that.
+    """
     agent, err = require_agent(context)
     if err:
         return err
@@ -78,63 +83,49 @@ async def execute_plan_item(
 
     actions: list[str] = []
 
-    # 4. Configure acquisition params on the experiment state
-    experiment = getattr(agent, "experiment", None)
-    if experiment and embryo_ids:
-        if spec.num_slices:
-            for eid in embryo_ids:
-                try:
-                    experiment.update_embryo_params(eid, num_slices=spec.num_slices)
-                except Exception:
-                    pass
-            actions.append(f"num_slices={spec.num_slices}")
-        if spec.exposure_ms:
-            for eid in embryo_ids:
-                try:
-                    experiment.update_embryo_params(eid, exposure_ms=spec.exposure_ms)
-                except Exception:
-                    pass
-            actions.append(f"exposure_ms={spec.exposure_ms}")
-
-    # 5. Enable detectors
-    if spec.detectors:
-        detector_registry = getattr(agent, "detector_registry", None)
-        if detector_registry:
-            for det_name in spec.detectors:
-                try:
-                    detector_registry.enable(det_name)
-                    actions.append(f"detector '{det_name}' enabled")
-                except Exception as e:
-                    actions.append(f"detector '{det_name}' failed: {e}")
-
-    # 6. Start timelapse via orchestrator — this is what activates the session, so the
-    #    plan↔session link must happen AFTER it (step 7), not before (the old bug:
-    #    agent.session_id was still None here, so the link silently dropped).
+    # 4. Start the run the item describes, by the path a saved tactic runs by
+    #    (gently.app.orchestration.tactic_executor): the whole plan is applied
+    #    (slices, exposure, powers, preset, sides), the start refuses what a
+    #    start from the pane refuses, and the plan is kept for the pane. This
+    #    is what activates the session, so the plan↔session link comes after
+    #    it (step 7).
     orchestrator = getattr(agent, "timelapse_orchestrator", None)
     if orchestrator:
+        from dataclasses import asdict as _asdict
+
+        from gently.app.orchestration.tactic_executor import start_run_as_tactic
+        from gently.harness.memory.acquisition import effective_acquisition
+
+        # The acquisition the item means, in the pane's shape: an explicit
+        # one wins, else the older flat fields.
+        structure = dict(effective_acquisition(_asdict(spec)) or {})
+        stop_cond = structure.setdefault("stop_condition", spec.stop_condition or "manual")
+        interval = structure.setdefault("cadence_s", spec.interval_s or 120)
+        experiment = getattr(agent, "experiment", None)
+        ids = list(embryo_ids or []) or [
+            e.id for e in getattr(experiment, "embryos", {}).values() if not e.should_skip
+        ]
+        ran = await start_run_as_tactic(
+            agent,
+            {
+                "name": item.title,
+                "kind": "standing_timelapse",
+                "scope": {"mode": "embryos", "embryo_ids": ids},
+                "structure": structure,
+                "rationale": f"Plan item: {item.title}",
+            },
+            by="agent",
+            allow_uncalibrated=allow_uncalibrated,
+        )
+        if not ran.get("started"):
+            # Nothing is filed or linked for a run that is not going.
+            return f"Plan item '{item.title}' not started: {ran.get('message')}"
+        for key in ("num_slices", "exposure_ms", "laser_config", "sides"):
+            if structure.get(key) is not None:
+                actions.append(f"{key}={structure[key]}")
+        actions.append(f"timelapse started: {stop_cond}, {interval}s interval")
+
         try:
-            from dataclasses import asdict as _asdict
-
-            from gently.harness.memory.acquisition import effective_acquisition
-
-            # The acquisition the item means, in the pane's shape: an explicit
-            # one wins, else the older flat fields.
-            acq = effective_acquisition(_asdict(spec)) or {}
-            stop_cond = acq.get("stop_condition") or spec.stop_condition or "manual"
-            interval = acq.get("cadence_s") or spec.interval_s or 120
-            start_kwargs: dict = {
-                "embryo_ids": embryo_ids,
-                "stop_condition": stop_cond,
-                "base_interval_seconds": interval,
-            }
-            for key in ("bf", "stop_conditions", "laser_config"):
-                if acq.get(key):
-                    start_kwargs[key] = acq[key]
-            if acq.get("volumes") is False:
-                start_kwargs["volumes"] = False
-            await orchestrator.start(**start_kwargs)
-            actions.append(f"timelapse started: {stop_cond}, {interval}s interval")
-
             # 9. Set up adaptive interval rules
             if spec.adaptive_intervals:
                 for stage_key, new_interval in spec.adaptive_intervals.items():
@@ -154,7 +145,7 @@ async def execute_plan_item(
                         )
                         actions.append(f"interval rule FAILED: {stage_key} → {new_interval}s ({e})")
         except Exception as e:
-            actions.append(f"timelapse start error: {e}")
+            actions.append(f"interval rules error: {e}")
 
     # 7. File this run under the item's project — AFTER start, so the session exists.
     #    One door (gently.app.filing): the session gets its home project if it has

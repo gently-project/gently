@@ -33,7 +33,9 @@ def _roster(agent) -> list[dict]:
     return roster
 
 
-async def _apply_plan_settings(agent, structure: dict, embryo_ids: list[str]) -> None:
+async def _apply_plan_settings(
+    agent, structure: dict, embryo_ids: list[str], by: str = "tactic"
+) -> None:
     """The SPIM channel's settings, applied to exactly the embryos the run will image.
 
     Slices and exposure are per-embryo settings the orchestrator reads off the
@@ -61,7 +63,8 @@ async def _apply_plan_settings(agent, structure: dict, embryo_ids: list[str]) ->
             continue
         if set_params is not None:
             # Through the one door: recorded and announced (PANELS.md rule 8).
-            set_params(eid, changes, by="tactic", reason="run from a saved tactic")
+            reason = "run from a saved tactic" if by == "tactic" else f"run started by the {by}"
+            set_params(eid, changes, by=by, reason=reason)
         else:
             for name, value in changes.items():
                 setattr(embryos[eid], name, value)
@@ -214,12 +217,19 @@ def close_timelapse_tactics(agent, orchestrator=None, reason: str | None = None)
     return closed
 
 
-async def execute_tactic(agent, tactic: dict) -> dict:
+async def execute_tactic(
+    agent, tactic: dict, *, by: str = "tactic", allow_uncalibrated: bool = False
+) -> dict:
     """Execute one tactic against the agent's orchestrator.
 
     Returns ``{ok, kind, embryo_ids, message}``. Never raises for an unknown
     kind or empty scope — it reports them in the result so callers can surface a
     clear message. Marks the tactic ``active`` in the Operation Plan on success.
+
+    ``by`` is who is running it ("tactic", "agent"), recorded on each embryo
+    setting the plan changes. ``allow_uncalibrated`` goes to the run's start,
+    which refuses an unfitted embryo otherwise; a refused start is ``ok: False``
+    with the reason as the message.
     """
     kind = (tactic or {}).get("kind")
     scope = (tactic or {}).get("scope")
@@ -251,7 +261,7 @@ async def execute_tactic(agent, tactic: dict) -> dict:
             # it takes no volumes.
             volumes = structure.get("volumes") is not False
             if volumes:
-                await _apply_plan_settings(agent, structure, embryo_ids)
+                await _apply_plan_settings(agent, structure, embryo_ids, by)
             start_kwargs: dict = {
                 "embryo_ids": embryo_ids,
                 "stop_condition": str(structure.get("stop_condition", "manual")),
@@ -271,6 +281,13 @@ async def execute_tactic(agent, tactic: dict) -> dict:
             preset = structure.get("laser_config")
             if volumes and preset:
                 start_kwargs["laser_config"] = str(preset)
+            # Which imaging paths a round takes: the plan says, and it was not
+            # passed on, so a saved two-sided plan ran on A.
+            sides = structure.get("sides")
+            if volumes and isinstance(sides, list) and sides:
+                start_kwargs["sides"] = [str(x) for x in sides]
+            if allow_uncalibrated:
+                start_kwargs["allow_uncalibrated"] = True
             message = await orchestrator.start(**start_kwargs)
             _keep_plan(agent, structure, embryo_ids, message, tactic)
             # The run knows which tactic it is, so that pausing and resuming
@@ -340,6 +357,42 @@ async def execute_tactic(agent, tactic: dict) -> dict:
             logger.debug("transition_tactic failed for %s", tactic_id, exc_info=True)
 
     return {"ok": True, "kind": kind, "embryo_ids": embryo_ids, "message": message}
+
+
+async def start_run_as_tactic(
+    agent, tactic: dict, *, by: str, allow_uncalibrated: bool = False
+) -> dict:
+    """A run asked for in words, started the way a saved tactic is.
+
+    The agent's start tools built their own call to the orchestrator: no plan
+    settings applied, no plan kept for the pane, nothing on the session's
+    Operation Plan. This is the one path instead. ``execute_tactic`` applies
+    the plan and starts the run; a run that did start, from a tactic that was
+    not on the plan yet, is put there as active and linked to the run, so the
+    Operate pane shows what the agent started and stopping it says so.
+
+    Returns ``execute_tactic``'s result with ``started`` (a run is going
+    because of this call) and, when one was recorded, ``tactic_id``.
+    """
+    result = await execute_tactic(agent, tactic, by=by, allow_uncalibrated=allow_uncalibrated)
+    # "Timelapse already running" and "No embryos to image" come back ok.
+    result["started"] = bool(result.get("ok")) and str(result.get("message", "")).startswith(
+        "Started"
+    )
+    if not result["started"] or tactic.get("id"):
+        return result
+    try:
+        stored = append_tactic_to_plan(
+            agent,
+            {**tactic, "state": "active", "source": by, "live": {"started": when(datetime.now())}},
+        )
+    except ValueError:
+        logger.warning("could not put the %s's run on the plan", by, exc_info=True)
+        stored = None
+    if stored:
+        agent.timelapse_orchestrator._operate_tactic_ids = [stored["id"]]
+        result["tactic_id"] = stored["id"]
+    return result
 
 
 def append_tactic_to_plan(agent, tactic: dict) -> dict | None:
