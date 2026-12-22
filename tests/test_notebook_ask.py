@@ -86,7 +86,9 @@ class TestAnswerQuestion:
         notes = [Note(id="o1", kind=NoteKind.OBSERVATION, body="ring formed")]
         out = asyncio.run(answer_question(client, "m", "what formed?", notes))
         assert out == canned
-        assert client.captured["tool_choice"] == {"type": "tool", "name": ASK_TOOL["name"]}
+        # Forced tool use is a 400 on the current models: the prompt asks for the call.
+        assert "tool_choice" not in client.captured
+        assert ASK_TOOL["name"] in client.captured["system"]
         assert client.captured["model"] == "m"
 
     def test_answer_no_notes_short_circuits_without_api(self):

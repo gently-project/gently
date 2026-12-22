@@ -5,10 +5,11 @@ Validates hardware limits, stage consistency, duration estimates,
 detector validity, missing controls, dependency cycles, and completeness.
 """
 
+import dataclasses
 import logging
 import re
-from dataclasses import asdict
 
+from ...memory.acquisition import effective_acquisition
 from ...tools.registry import ToolCategory, ToolExample, tool
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,9 @@ async def validate_plan(
     if not items:
         return f"Campaign '{campaign.description}' has no plan items to validate."
 
+    # The orchestrator's own reading of an ending (app layer, so imported here).
+    from gently.app.orchestration.timelapse_models import StopCondition, stop_endings
+
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -356,28 +360,42 @@ async def validate_plan(
                             f"Available: {', '.join(sorted(valid_detectors))}"
                         )
 
-            # Runnable as written: the acquisition the spec means, in the
-            # pane's shape, whether it was written that way or in flat fields.
-            from gently.harness.memory.acquisition import effective_acquisition
+            # What the item would run: its acquisition in the pane's shape
+            # laid over its flat fields, as the start reads it.
+            acq = effective_acquisition(dataclasses.asdict(spec)) or {}
 
-            acq_errors, acq_gaps = acquisition_problems(effective_acquisition(asdict(spec)))
+            # An ending the run does not have is refused at the start; said
+            # here, while it is still a plan.
+            stop = acq.get("stop_condition") or spec.stop_condition
+            if stop:
+                try:
+                    StopCondition.parse(str(stop))
+                except ValueError:
+                    errors.append(
+                        f"{label}: stop_condition '{spec.stop_condition or stop}' is not an "
+                        f"ending a run has, and the run would be refused. "
+                        f"The endings there are: {stop_endings()}"
+                    )
+
+            # Inside the devices' limits, where the spec is written in the pane's shape.
             if spec.acquisition:
-                errors.extend(f"{label}: {e}" for e in acq_errors)
-            else:
-                # A flat spec from before is asked only for what it always was:
-                # an interval and some ending, in its own words.
-                said_ending = spec.stop_condition or spec.target_window
-                acq_gaps = [
-                    g
-                    for g in acq_gaps
-                    if g.startswith("No interval")
-                    or (g.startswith("No ending") and not said_ending)
-                ]
-            # Which strain matters once there is more than one spec to tell apart.
+                errors.extend(f"{label}: {e}" for e in acquisition_problems(acq)[0])
+
+            # Completeness — key fields for imaging items. Which strain matters
+            # once there is more than one spec to tell apart.
+            missing_fields = []
             if not spec.strain and len(imaging_items) > 1:
-                acq_gaps.insert(0, "No strain.")
-            if acq_gaps:
-                warnings.append(f"{label}: {' '.join(acq_gaps)}")
+                missing_fields.append("strain")
+            if not acq.get("num_slices") and acq.get("volumes") is not False:
+                missing_fields.append("num_slices")
+            if not acq.get("cadence_s"):
+                missing_fields.append("interval_s")
+            if not stop and not spec.target_window:
+                missing_fields.append("stop_condition or target_window")
+            if missing_fields:
+                warnings.append(
+                    f"{label}: missing imaging spec fields: {', '.join(missing_fields)}"
+                )
 
     # ------------------------------------------------------------------
     # Plan-level checks

@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -10,8 +11,9 @@ import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from gently.app.orchestration.timelapse import RunRefused
 from gently.app.orchestration.timelapse_models import BfOverview
-from gently.harness import calibration_gate
+from gently.harness import calibration_gate, embryo_removal
 from gently.ui.web.auth import require_control
 
 logger = logging.getLogger(__name__)
@@ -632,31 +634,13 @@ def create_router(server) -> APIRouter:
                 logger.exception("Failed to publish OPERATOR_EDITED_EMBRYO")
         return emb.to_dict()
 
-    def _the_run_is_imaging(agent, embryo_id: str) -> bool:
-        """Is a run that is going still taking this embryo's timepoints?"""
-        orch = getattr(agent, "timelapse_orchestrator", None)
-        if orch is None:
-            return False
-        status = getattr(getattr(orch, "_status", None), "value", None)
-        if status not in ("running", "paused"):
-            return False
-        row = (getattr(orch, "_embryo_states", None) or {}).get(embryo_id)
-        return row is not None and not getattr(row, "is_complete", False)
-
-    def _session_store(agent):
-        store = getattr(agent, "store", None)
-        sid = getattr(agent, "session_id", None)
-        if store is None or not sid or not hasattr(store, "set_aside_embryo"):
-            return None, None
-        return store, sid
-
     @router.get("/api/embryos/removed")
     async def removed_embryos():
         """The embryos removed from this session, the latest first. Each can
         be put back: nothing of a removed embryo is deleted."""
         bridge = getattr(server, "agent_bridge", None)
         agent = getattr(bridge, "agent", None) if bridge else None
-        store, sid = _session_store(agent) if agent is not None else (None, None)
+        store, sid = embryo_removal.session_store(agent) if agent is not None else (None, None)
         if store is None:
             return {"removed": [], "session_id": None}
         taken = set(getattr(getattr(agent, "experiment", None), "embryos", {}) or {})
@@ -676,7 +660,7 @@ def create_router(server) -> APIRouter:
                 "cannot take its name back. Its folder is kept under the session's "
                 "'removed' folder.",
             )
-        store, sid = _session_store(agent)
+        store, sid = embryo_removal.session_store(agent)
         if store is None:
             raise HTTPException(status_code=409, detail="No session to restore into")
         try:
@@ -735,7 +719,9 @@ def create_router(server) -> APIRouter:
         still imaging is refused: the run would go on writing timepoints for
         an embryo that is not in the list.
 
-        Goes through ExperimentState.remove_embryo so the observer hook
+        Goes through the door the agent's tools use
+        (``gently.harness.embryo_removal``), which ends in
+        ExperimentState.remove_embryo, so the observer hook
         fires EMBRYOS_UPDATE automatically. Also publishes
         OPERATOR_REMOVED_EMBRYO carrying the embryo's last known position
         — candidates can use that to e.g. clean up associated cache or
@@ -745,38 +731,16 @@ def create_router(server) -> APIRouter:
         emb = agent.experiment.embryos.get(embryo_id)
         if emb is None:
             raise HTTPException(status_code=404, detail=f"Embryo {embryo_id} not found")
-        if _the_run_is_imaging(agent, embryo_id):
-            raise HTTPException(
-                status_code=409,
-                detail=f"The run is imaging {embryo_id}. Stop it in the run first "
-                "(Acquisition, its row, Stop), then remove it.",
-            )
         last_position = {
             "coarse": dict(emb.position_coarse) if emb.position_coarse else None,
             "fine": dict(emb.position_fine) if emb.position_fine else None,
         }
-
-        # The folder first. If it cannot be moved the embryo stays in the
-        # list, so the list and the disk never disagree about it. Left in
-        # place it would come back on the next restart: embryos are reloaded
-        # from disk on resume.
-        kept = None
-        store, sid = _session_store(agent)
-        if store is not None:
-            try:
-                kept = await asyncio.to_thread(
-                    store.set_aside_embryo, sid, embryo_id, _who(request)
-                )
-            except OSError as e:
-                logger.warning("Could not set %s aside: %s", embryo_id, e)
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{embryo_id} was not removed: its folder could not be moved "
-                    f"({e.strerror or e}). One of its files may be open in another program.",
-                ) from None
-
-        if not agent.experiment.remove_embryo(embryo_id):
-            raise HTTPException(status_code=404, detail=f"Embryo {embryo_id} not found")
+        try:
+            kept = await embryo_removal.remove_embryo(agent, embryo_id, by=_who(request))
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Embryo {embryo_id} not found") from None
+        except embryo_removal.RemovalRefused as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
 
         bus = getattr(agent, "_event_bus", None)
         if bus is not None:
@@ -1258,8 +1222,8 @@ def create_router(server) -> APIRouter:
     # --- Restart-required settings.py editors (persisted to config/settings.local.yml) ---
     # The allowlist is the settings registry's: every setting it keeps in the
     # overrides file, and nothing else. It used to be a second list, here, that
-    # had to be kept in step by hand. Ports, hosts, model ids, the storage root
-    # and secrets are not in the registry as editable, so they are not here.
+    # had to be kept in step by hand. Ports, hosts, the storage root and secrets
+    # are not in the registry as editable, so they are not here.
     from gently.ui.web import settings_registry as _registry
 
     def _getter(source: str):
@@ -1271,6 +1235,7 @@ def create_router(server) -> APIRouter:
             "label": st.label,
             "type": _registry.override_type(st),
             "group": st.group or _registry_category_label(st.category),
+            "pattern": st.pattern,
             "get": _getter(st.source),
         }
         for st in _registry.env_settings()
@@ -1394,6 +1359,7 @@ def create_router(server) -> APIRouter:
         from gently.settings import settings as S
 
         allowed = {k["env"]: k["type"] for k in _override_keys}
+        patterns = {k["env"]: k["pattern"] for k in _override_keys}
         updates = {}
         for k, v in (payload or {}).items():
             if k not in allowed:
@@ -1406,6 +1372,8 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=400, detail=f"{k}: invalid {allowed[k]} value"
                 ) from None
+            if patterns[k] and not re.fullmatch(patterns[k], updates[k]):
+                raise HTTPException(status_code=400, detail=f"{k}: {v!r} is not a value it takes")
         existing = _read_settings_local()
         before = dict(existing)
         existing.update(updates)
@@ -2152,8 +2120,9 @@ def create_router(server) -> APIRouter:
     def _no_run_is_going(agent, what: str) -> None:
         """A run owns the stage, the lasers and the cameras. Calibrating or
         aligning under it interleaves two embryos' work through one client."""
-        orch = getattr(agent, "timelapse_orchestrator", None)
-        if getattr(getattr(orch, "_status", None), "value", None) == "running":
+        from gently.harness import run_gate
+
+        if run_gate.run_is_going(agent):
             raise HTTPException(
                 status_code=409, detail=f"A run is going. Pause or stop it to {what}."
             )
@@ -2630,7 +2599,9 @@ def create_router(server) -> APIRouter:
                         "target_embryo_ids": [embryo_id],
                         "overwrite_existing": True,
                     },
-                    {"agent": agent, "client": client},
+                    # The operator said yes to the page's question; the run's
+                    # refusal is for the agent.
+                    {"agent": agent, "client": client, "by": "operator"},
                 ),
                 embryo_id,
             )
@@ -2767,7 +2738,9 @@ def create_router(server) -> APIRouter:
         if stored is None:
             raise HTTPException(status_code=503, detail="No session to attach the tactic to")
         try:
-            result = await execute_tactic(agent, stored)
+            result = await execute_tactic(
+                agent, stored, allow_uncalibrated=bool(payload.get("allow_uncalibrated"))
+            )
         except Exception as exc:
             logger.exception("run-tactic execution failed")
             raise HTTPException(status_code=502, detail=f"tactic execution failed: {exc}") from exc
@@ -3637,8 +3610,12 @@ def create_router(server) -> APIRouter:
                 high = await high
             if isinstance(high, str) and high:
                 raise HTTPException(status_code=409, detail=high)
+        if payload.get("allow_uncalibrated"):
+            start_kwargs["allow_uncalibrated"] = True
         try:
             result = await orchestrator.start(**start_kwargs)
+        except RunRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("Timelapse start failed")
             raise HTTPException(status_code=502, detail=f"timelapse start failed: {exc}") from exc

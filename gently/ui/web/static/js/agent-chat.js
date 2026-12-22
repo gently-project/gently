@@ -39,6 +39,11 @@ const AgentChat = (() => {
     let askPending = false;       // agent is paused waiting for user's ask answer
     let msgQueue = [];            // messages typed while busy, sent on idle
     let queuePanel = null;        // the "⏳ Queued (N)" panel element
+    let canControl = true;        // may this page take the wheel (and so stop a turn)
+    let agentOff = false;         // started with no API: nothing answers a message
+    let agentOffEl = null;        // the banner that says so
+    let thinkingEl = null;        // the collapsed reasoning being streamed into
+    let lastTokens = null;        // running totals at the last turn end, for the turn's own
 
     // DOM refs (resolved in init)
     let panel, log, input, sendBtn, conn, banner, closeBtn, userEl, signoutBtn;
@@ -420,7 +425,8 @@ const AgentChat = (() => {
                 el.className = 'ac-tool ac-tool-done';
                 const dur = it.duration ? ` · ${(it.duration.toFixed ? it.duration.toFixed(1) : it.duration)}s` : '';
                 const summary = it.summary ? ` — ${escapeHtml(it.summary)}` : '';
-                el.innerHTML = `<span class="ac-tool-check">✓</span><span class="ac-tool-name">${escapeHtml(it.name || 'tool')}</span><span class="ac-tool-meta">${dur}${summary}</span>`;
+                // (in a head, as the live row is: the row itself stacks its children)
+                el.innerHTML = `<div class="ac-tool-head"><span class="ac-tool-check">✓</span><span class="ac-tool-name">${escapeHtml(it.name || 'tool')}</span><span class="ac-tool-meta">${dur}${summary}</span></div>`;
                 log.appendChild(el);
             } else if (it.role === 'system') {
                 addSystemLine(it.text, it.level || 'info');
@@ -453,7 +459,13 @@ const AgentChat = (() => {
             case 'connected':
                 reconnectDelay = 1000;
                 myConnId = msg.you_id || myConnId;  // for labelling own messages "You"
-                setConn(true, msg.version ? `Connected · v${msg.version}` : 'Connected');
+                canControl = msg.can_control !== false;
+                agentOff = msg.agent_enabled === false;
+                lastTokens = msg.tokens || null;
+                if (agentOff) setConn(false, 'Agent off');
+                else setConn(true, msg.version ? `Connected · v${msg.version}` : 'Connected');
+                renderAgentOff();
+                renderControl();
                 // The bridge ships the command + tool registries on connect.
                 // Capture them so the composer can offer autocomplete — the
                 // data was always on the wire; we just never used it.
@@ -472,6 +484,24 @@ const AgentChat = (() => {
 
             case 'history':
                 renderHistory(msg.items || []);
+                break;
+
+            case 'turn_state':
+                // Sent on every connect. A page that loads part-way through a
+                // turn joins it: the reply so far, the tools still running.
+                if (!msg.busy) { drainQueue(); break; }
+                streaming = true;
+                autonomousTurn = msg.busy === 'wake';
+                currentAgentEl = null;
+                thinkingEl = null;
+                setBusy(true, msg.busy);
+                if (msg.text) {
+                    currentAgentEl = addTurn('agent');
+                    currentAgentEl._raw = msg.text;
+                    currentAgentEl.innerHTML = mdToHtml(msg.text);
+                }
+                (msg.tools || []).forEach(t => addRunningTool(t.name, t.label, null));
+                if (!(msg.tools || []).length) setActivity('Working… (a turn was already running)');
                 break;
 
             case 'user_message':
@@ -500,13 +530,22 @@ const AgentChat = (() => {
                 break;
 
             case 'thinking':
-                if (streaming) setActivity('Thinking…');
+                // The summary of the reasoning, folded shut; the dots stay below it.
+                if (!thinkingEl) {
+                    thinkingEl = document.createElement('details');
+                    thinkingEl.className = 'ac-fold ac-thinking';
+                    thinkingEl.innerHTML = '<summary>Thinking</summary><div class="ac-fold-body"></div>';
+                    log.appendChild(thinkingEl);
+                }
+                thinkingEl.lastChild.textContent += (msg.text || '');
+                setActivity('Thinking…');
                 emitActivity('thinking', { text: msg.text || '' });
                 break;
 
             case 'text': {
+                thinkingEl = null;
+                hideActivity();
                 if (!currentAgentEl) {
-                    hideActivity();
                     currentAgentEl = addTurn('agent');
                     currentAgentEl._raw = '';
                 }
@@ -520,20 +559,11 @@ const AgentChat = (() => {
             case 'tool_start': {
                 hideActivity();           // the running tool row is the signal now
                 currentAgentEl = null;    // text after a tool starts a fresh bubble
-                // ask_user_choice renders as a choice card via choice_request —
-                // skip the noisy spinning tool row for it.
-                if (msg.tool_name === 'ask_user_choice') break;
+                thinkingEl = null;
                 const label = msg.tool_label || msg.tool_name || 'tool';
-                const args = fmtArgs(msg.tool_input);
-                const el = document.createElement('div');
-                el.className = 'ac-tool ac-tool-running';
-                el.dataset.tool = msg.tool_name || '';
-                el.innerHTML =
-                    `<div class="ac-tool-head"><span class="ac-tool-spin"></span>` +
-                    `<span class="ac-tool-name">${escapeHtml(label)}</span></div>` +
-                    (args ? `<div class="ac-tool-args">${escapeHtml(args)}</div>` : '');
-                log.appendChild(el);
-                scrollToBottom();
+                addRunningTool(msg.tool_name, label, msg.tool_input);
+                // (the choice card stands in for ask_user_choice's row)
+                if (msg.tool_name === 'ask_user_choice') break;
                 emitActivity('tool_start', { name: msg.tool_name || '', label: label, input: msg.tool_input });
                 break;
             }
@@ -558,7 +588,10 @@ const AgentChat = (() => {
                     `<span class="ac-tool-name">${escapeHtml(label)}</span>` +
                     `<span class="ac-tool-meta">${dur}</span></div>` +
                     (args ? `<div class="ac-tool-args">${escapeHtml(args)}</div>` : '') +
-                    (summary ? `<div class="ac-tool-summary${isErr ? ' ac-tool-summary-err' : ''}">${escapeHtml(summary)}</div>` : '');
+                    (summary ? `<div class="ac-tool-summary${isErr ? ' ac-tool-summary-err' : ''}">${escapeHtml(summary)}</div>` : '') +
+                    // What the tool returned, whole, for whoever wants to check the summary.
+                    (msg.result_full && msg.result_full !== summary
+                        ? `<details class="ac-fold ac-tool-full"><summary>Full result</summary><pre class="ac-fold-body">${escapeHtml(msg.result_full)}</pre></details>` : '');
                 if (el) {
                     el.className = 'ac-tool ac-tool-done' + (isErr ? ' ac-tool-err' : '');
                     el.innerHTML = html;
@@ -592,15 +625,31 @@ const AgentChat = (() => {
             case 'stream_end':
                 streaming = false;
                 currentAgentEl = null;
+                thinkingEl = null;
                 autonomousTurn = false;
                 hideActivity();
+                // A stopped turn leaves its tool rows and its question behind.
+                log.querySelectorAll('.ac-tool-running').forEach(el => {
+                    el.className = 'ac-tool ac-tool-done';
+                    const spin = el.querySelector('.ac-tool-spin');
+                    if (spin) spin.outerHTML = '<span class="ac-tool-warn">■</span>';
+                });
+                if (msg.stopped_by) { addSystemLine(`Stopped by ${msg.stopped_by}`, 'warning'); clearPendingAsks(); }
+                addUsage(msg.tokens);
                 setBusy(false);
                 emitActivity('turn_end');
                 break;
 
+            case 'choice_timeout':
+                // A wake proposal nobody answered: the card goes, the skip is said.
+                if (typeof ClientEventBus !== 'undefined') ClientEventBus.emit('ASK_CLEARED', { request_id: msg.request_id });
+                else markAnswered(msg.request_id);
+                addSystemLine(msg.text || 'A proposal timed out and was skipped.', 'warning');
+                bumpBadge();
+                break;
+
             case 'command_result':
-                if (msg.error) addSystemLine(`${msg.command}: ${msg.error}`, 'error');
-                else if (msg.content) addSystemLine(`${msg.command} ✓`, 'info');
+                renderCommandResult(msg);
                 break;
 
             case 'notification':
@@ -610,6 +659,7 @@ const AgentChat = (() => {
 
             case 'error':
                 streaming = false;
+                thinkingEl = null;
                 hideActivity();
                 setBusy(false);
                 addSystemLine(msg.error || 'Unknown error', 'error');
@@ -624,6 +674,95 @@ const AgentChat = (() => {
             default:
                 break;  // pong / state_update / unknown — ignored
         }
+    }
+
+    /** A tool's row while it runs; tool_call turns it into the finished row. */
+    function addRunningTool(name, label, input) {
+        // ask_user_choice renders as a choice card via choice_request —
+        // skip the noisy spinning tool row for it.
+        if (name === 'ask_user_choice') return;
+        const args = fmtArgs(input);
+        const el = document.createElement('div');
+        el.className = 'ac-tool ac-tool-running';
+        el.dataset.tool = name || '';
+        el.innerHTML =
+            `<div class="ac-tool-head"><span class="ac-tool-spin"></span>` +
+            `<span class="ac-tool-name">${escapeHtml(label || name || 'tool')}</span></div>` +
+            (args ? `<div class="ac-tool-args">${escapeHtml(args)}</div>` : '');
+        log.appendChild(el);
+        scrollToBottom();
+    }
+
+    /** The turn's own token use, small, under the turn. The wire carries running totals. */
+    function addUsage(tokens) {
+        // (a briefing's end carries zeros: not a total, so not a new baseline)
+        if (!tokens || (lastTokens && (tokens.total_tokens || 0) < (lastTokens.total_tokens || 0))) return;
+        const was = lastTokens || tokens;
+        lastTokens = tokens;
+        const inT = (tokens.input_tokens || 0) - (was.input_tokens || 0);
+        const outT = (tokens.output_tokens || 0) - (was.output_tokens || 0);
+        if (inT <= 0 && outT <= 0) return;
+        const el = document.createElement('div');
+        el.className = 'ac-usage';
+        el.textContent = `${inT.toLocaleString()} tokens in · ${outT.toLocaleString()} out`;
+        el.title = `This session so far: ${(tokens.total_tokens || 0).toLocaleString()} tokens in ${tokens.api_calls || 0} calls`;
+        log.appendChild(el);
+        scrollToBottom();
+    }
+
+    /** What a slash command answered. Text is markdown; anything else is a table of its fields. */
+    function renderCommandResult(msg) {
+        const c = msg.content;
+        if (msg.error) { addSystemLine(`${msg.command}: ${msg.error}`, 'error'); return; }
+        if (msg.action === 'clear') {
+            log.innerHTML = ''; currentAgentEl = null; thinkingEl = null;
+            return;
+        }
+        if (msg.action === 'quit') { addSystemLine('/quit closes the terminal client; here, close the tab.'); return; }
+        if (!c) return;
+        if (c.wizard_active) { addSystemLine('Setup wizard started'); return; }
+        if (typeof c.text === 'string') {
+            const el = addTurn('command');
+            el.innerHTML = mdToHtml(c.text);
+            return;
+        }
+        const show = v => (v === null || v === undefined || v === '') ? '—'
+            : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+        const rows = [];
+        Object.entries(c).forEach(([k, v]) => {
+            const label = k.replace(/_/g, ' ');
+            if (Array.isArray(v) && v.length && typeof v[0] === 'object') {
+                // A list of records: one row each, named by its first field.
+                v.forEach(it => {
+                    const [first, ...rest] = Object.entries(it || {});
+                    rows.push([first ? show(first[1]) : label, rest.map(([rk, rv]) => `${rk.replace(/_/g, ' ')} ${show(rv)}`).join(' · ')]);
+                });
+            } else {
+                rows.push([label, Array.isArray(v) ? (v.map(show).join(', ') || 'none') : show(v)]);
+            }
+        });
+        const el = document.createElement('div');
+        el.className = 'ac-spec ac-command-result';
+        el.innerHTML = `<div class="ac-spec-title">${escapeHtml(msg.command || 'command')}</div>` +
+            (rows.length ? rows.map(([a, b]) => `<div class="ac-spec-row"><span>${escapeHtml(a)}</span><span class="ac-spec-val">${escapeHtml(b)}</span></div>`).join('')
+                : '<div class="ac-spec-row"><span>Nothing to show</span></div>');
+        log.appendChild(el);
+        scrollToBottom();
+    }
+
+    /** With no API there is no agent behind the composer; say so, and why. */
+    function renderAgentOff() {
+        if (!agentOffEl) {
+            agentOffEl = document.createElement('div');
+            agentOffEl.className = 'agent-control-banner';
+            agentOffEl.id = 'agent-off-banner';
+            agentOffEl.setAttribute('role', 'status');
+            agentOffEl.textContent = 'The agent is off: Gently was started without it (--no-api, or the agent ' +
+                'switched off on the launch screen). It cannot answer a message; slash commands still work. ' +
+                'Restart with the agent on to chat.';
+            banner.parentNode.insertBefore(agentOffEl, banner);
+        }
+        agentOffEl.classList.toggle('hidden', !agentOff);
     }
 
     // Build an ask card from a choice_data payload. Pure: the caller supplies
@@ -981,12 +1120,21 @@ const AgentChat = (() => {
     }
 
     // ── Control / UI state ────────────────────────────────────
+    function idlePlaceholder() {
+        return agentOff ? 'The agent is off — slash commands only ( / )'
+            : 'Message Gently…   ( / commands · @ tools )';
+    }
+
+    // Stop is for whoever may take the wheel, whichever tab or trigger started
+    // the turn. While a question waits the button answers it instead.
+    function canStop() { return agentBusy && !askPending && canControl; }
+
     function renderControl() {
         if (hasControl) {
             banner.classList.add('hidden');
             banner.innerHTML = '';
             input.disabled = false;
-            input.placeholder = 'Message Gently…   ( / commands · @ tools )';
+            input.placeholder = idlePlaceholder();
         } else {
             banner.classList.remove('hidden');
             const who = holderLabel || 'another session';
@@ -1035,7 +1183,7 @@ const AgentChat = (() => {
             // indicator. Cancel emits no stream_end of its own, so without this
             // the "Working…" dots would spin forever after Stop.
             hideActivity();
-            if (hasControl) input.placeholder = 'Message Gently…   ( / commands · @ tools )';
+            if (hasControl) input.placeholder = idlePlaceholder();
             drainQueue();  // a turn just ended — send the next queued message
         }
     }
@@ -1054,6 +1202,8 @@ const AgentChat = (() => {
                     ? 'Gently is acting autonomously — your message will queue'
                     : 'Gently is working — your message will queue';
             }
+        } else if (hasControl) {
+            input.placeholder = idlePlaceholder();  // a command's question, outside any turn
         }
         renderComposerButton();  // reflect the send/stop mode for the new ask state
     }
@@ -1063,7 +1213,7 @@ const AgentChat = (() => {
         if (!sendBtn) return;
         // During a pending ask the agent is blocked on the user — offer Send (to
         // answer the ask), not Stop, even though agentBusy is still set.
-        const stopMode = agentBusy && busySource === 'user' && !askPending;
+        const stopMode = canStop();
         sendBtn.classList.toggle('is-stop', stopMode);
         if (stopMode) {
             sendBtn.disabled = false;
@@ -1077,11 +1227,10 @@ const AgentChat = (() => {
         }
     }
 
-    /** Abort the current cancellable turn and clear local busy/indicator state. */
+    /** Ask the server to stop the turn. Its stream_end, which every tab gets, clears the busy state. */
     function cancelTurn() {
         send({ type: 'cancel' });
-        setBusy(false);
-        clearPendingAsks();
+        setActivity('Stopping…');
     }
 
 
@@ -1477,7 +1626,7 @@ const AgentChat = (() => {
 
         // One button, two roles: stop a running cancellable turn, else send.
         sendBtn.addEventListener('click', () => {
-            if (agentBusy && busySource === 'user') cancelTurn();
+            if (canStop()) cancelTurn();
             else submit();
         });
         input.addEventListener('input', () => { autosize(); updateCompletions(); renderComposerButton(); });
@@ -1493,9 +1642,8 @@ const AgentChat = (() => {
                 if (e.key === 'Escape') { e.preventDefault(); hideCompletions(); return; }
             }
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
-            // Escape mirrors Stop: cancel a cancellable (user) turn and clear busy
-            // (a cancelled turn emits no stream_end, so clear optimistically).
-            if (e.key === 'Escape' && agentBusy && busySource === 'user') {
+            // Escape mirrors Stop.
+            if (e.key === 'Escape' && canStop()) {
                 e.preventDefault(); cancelTurn();
             }
         });

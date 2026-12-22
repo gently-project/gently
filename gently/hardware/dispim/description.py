@@ -38,11 +38,9 @@ Motorized stage for multi-position imaging.
 - Precision: ~1 micron
 - Speed: ~5 mm/s
 
-**Limits:**
-- X: 2000 - 4000 μm
-- Y: -1000 - 1000 μm
-
-**Safety:** Always check positions are within limits to prevent collisions!
+**Limits:** the rig's own, which this text does not know. Do not refuse a move
+on remembered numbers: an embryo's stored position is reachable, and a move
+the stage could not complete comes back as an error saying where it stopped.
 
 ### 3. DiSPIMPiezo
 Fast Z-positioning for light sheet.

@@ -112,28 +112,6 @@ def require_interaction_logger(agent) -> tuple[Any, str | None]:
     return agent.interaction_logger, None
 
 
-def require_developmental_tracker(agent) -> tuple[Any, str | None]:
-    """
-    Get developmental tracker or return error message
-
-    Parameters
-    ----------
-    agent : MicroscopyAgent
-        Agent instance
-
-    Returns
-    -------
-    tuple
-        (tracker, None) if available, (None, error_message) if not
-    """
-    if not hasattr(agent, "developmental_tracker") or not agent.developmental_tracker:
-        return (
-            None,
-            "No stage classifications recorded yet. Use classify_embryo_stage first.",
-        )
-    return agent.developmental_tracker, None
-
-
 def require_timelapse_orchestrator(agent) -> tuple[Any, str | None]:
     """
     Get timelapse orchestrator or return error message

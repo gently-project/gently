@@ -22,7 +22,7 @@ from gently.harness.memory.acquisition import (
     structure_from_payload,
 )
 from gently.harness.plan_mode.tools.validation import validate_plan
-from gently.harness.prompts.manager import PromptManager
+from gently.harness.prompts.manager import MODE_TOOLS, PromptManager
 from gently.harness.tools.registry import get_tool_registry
 
 PLAN_JS = Path(__file__).parent.parent / "gently/ui/web/static/js/acquisition-plan.js"
@@ -51,21 +51,36 @@ def _organism():
 
 
 class ScriptedClient:
-    """`messages.create` answers with the next scripted turn."""
+    """`messages.stream` answers with the next scripted turn."""
 
     def __init__(self, turns):
         self._turns = list(turns)
-        self.messages = SimpleNamespace(create=self._create)
-        self.seen_tools: list[str] = []
+        self.messages = self
 
-    def _create(self, **kwargs):
-        self.seen_tools = [t["name"] for t in kwargs.get("tools", [])]
+    def stream(self, **kwargs):
         content, stop = self._turns.pop(0)
-        return SimpleNamespace(
-            content=content,
-            stop_reason=stop,
-            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+        usage = SimpleNamespace(
+            input_tokens=1,
+            output_tokens=1,
+            cache_creation_input_tokens=0,
+            cache_read_input_tokens=0,
         )
+        final = SimpleNamespace(content=content, stop_reason=stop, usage=usage, model="scripted")
+
+        class _Stream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __iter__(self):
+                return iter(())
+
+            def get_final_message(self):
+                return final
+
+        return _Stream()
 
 
 def _calls(*calls):
@@ -82,22 +97,27 @@ def _says(text):
 
 def _plan_mode(cs, turns):
     agent = SimpleNamespace(context_store=cs, mode="plan")
-    client = ScriptedClient(turns)
-    conv = ConversationManager(client, "scripted", get_tool_registry())
+    conv = ConversationManager(ScriptedClient(turns), "scripted", get_tool_registry())
     conv._tool_context = {"agent": agent}
-    tools = PromptManager.get_tools_for_mode(SimpleNamespace(), "plan", False)
+    # A mode's tools are enforced when a call is run, as the agent wires it.
+    conv.tool_gate = lambda name: PromptManager.tool_refusal("plan", name)
     conv.conversation_history.append({"role": "user", "content": "hello"})
-    said = asyncio.run(conv.call_claude("hello", "system", tools, "plan", lambda: None))
-    return agent, client, said
+
+    async def run():
+        stream = conv.call_claude_stream("system", [], conv.tool_label, lambda: None)
+        return [chunk async for chunk in stream]
+
+    chunks = asyncio.run(run())
+    return agent, [c["tool_name"] for c in chunks if c.get("type") == "tool_start"]
 
 
 def test_one_call_is_a_whole_plan_and_it_validates_clean(file_context_store):
     cs = file_context_store
-    agent, client, said = _plan_mode(
+    agent, ran = _plan_mode(
         cs, [_calls(("write_imaging_spec", SIX_TO_HATCHING)), _says("Written.")]
     )
-    assert said == "Written."
-    assert {"write_plan", "write_imaging_spec"} <= set(client.seen_tools)
+    assert ran == ["write_imaging_spec"]
+    assert {"write_plan", "write_imaging_spec"} <= MODE_TOOLS["plan"]
 
     # One project, no phase, one item: nothing else was asked of the model.
     (plan,) = cs.get_root_campaigns(status=None)
@@ -194,7 +214,10 @@ def test_two_strains_are_two_specs_in_one_plan_addressed_by_id(file_context_stor
     )
     # With two specs to tell apart, the one with no strain is asked after.
     report = asyncio.run(validate_plan(campaign_id=plan_id, context={"agent": agent}))
-    assert "'mutant': No strain." in report and "control" not in report.lower()
+    assert (
+        "'mutant': missing imaging spec fields: strain" in report
+        and "control" not in report.lower()
+    )
 
     # A spec is revised by its id; what the revision does not say is kept.
     run("write_imaging_spec", {**mut, "item": b.id, "strain": "CB1370", "plan": None})
@@ -218,7 +241,7 @@ def test_a_flat_plan_from_before_still_loads_and_runs(file_context_store):
         "interval_s": 180,
         "laser_wavelength_nm": 488,
         "laser_power_pct": 3.0,
-        "stop_condition": "pretzel",  # a stage the pane has no ending for: said as before
+        "stop_condition": "hatching",
         "num_embryos": 4,
     }
     pid = cs.create_plan_item(campaign_id=phase, type="imaging", title="Pilot", spec=legacy)
@@ -229,7 +252,7 @@ def test_a_flat_plan_from_before_still_loads_and_runs(file_context_store):
     from dataclasses import asdict
 
     acq = effective_acquisition(asdict(item.imaging_spec))
-    assert acq["cadence_s"] == 180 and acq["stop_condition"] == "stages(pretzel)"
+    assert acq["cadence_s"] == 180 and acq["stop_condition"] == "hatching"
     assert acq["laser_powers"] == {"488": 3.0}
 
     report = asyncio.run(validate_plan(campaign_id=cid, context={"agent": agent}))

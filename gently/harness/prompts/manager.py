@@ -16,15 +16,81 @@ from gently.settings import settings
 from ..plan_mode.prompt import build_plan_prompt
 from ..resolution_mode.prompt import build_resolution_prompt
 from ..tools.registry import get_tool_registry
-from .templates import build_system_prompt
+from .templates import build_live_state, build_system_prompt
 
 logger = logging.getLogger(__name__)
+
+# A note's heading says who is speaking: Opus 5.6 can pass over a system
+# message that does not name its source.
+MODE_HEADING = "# Mode (set by Gently, the application; it holds until the next one)"
+STATE_HEADING = "# Live state (reported by Gently, the application; the newest report is current)"
+
+# The tools a mode runs. Run mode is not here: it runs them all.
+MODE_TOOLS: dict[str, frozenset[str]] = {
+    # Resolution mode is paperwork — no microscope, no acquisition,
+    # no plan editing. Just memory recall, lifecycle decisions,
+    # spec application, and the escape-hatch listing.
+    "resolution": frozenset(
+        {
+            # Lifecycle (transitions out of resolution mode)
+            "attach_session_to_plan",
+            "mark_session_standalone",
+            "detach_session_from_plan",
+            "mark_plan_item_status",
+            # Plan application
+            "apply_plan_acquisition_spec",
+            # Context recall
+            "recall_campaigns",
+            "recall_learnings",
+            "recall_observations",
+            "recall_context",
+            "recall_sibling_sessions",
+            "summarize_campaign_history",
+            # Escape hatches
+            "list_imaging_candidates",
+            "ask_user_choice",
+        }
+    ),
+    "plan": frozenset(
+        {
+            "write_plan",
+            "write_imaging_spec",
+            "create_campaign",
+            "create_plan_item",
+            "update_plan_item",
+            "link_plan_items",
+            "propose_plan",
+            "get_plan_status",
+            "get_plan_item",
+            "move_plan_item",
+            "delete_plan_item",
+            "reorder_plan_items",
+            "update_phase",
+            "delete_phase",
+            "export_plan",
+            "query_lab_history",
+            "check_hardware_capability",
+            "search_literature",
+            "search_strains",
+            "validate_plan",
+            "batch_update_status",
+            "batch_update_spec",
+            "snapshot_plan",
+            "list_plan_versions",
+            "restore_plan_version",
+            "save_plan_template",
+            "list_templates",
+            "apply_template",
+            "ask_user_choice",
+        }
+    ),
+}
 
 
 class PromptManager:
     """
-    Builds system prompts, selects tools per mode, and generates
-    context summaries for session awareness.
+    Builds the system prompt, the notes that carry the mode and the live
+    state, the tool list, and context summaries for session awareness.
 
     Does not hold back-references to agent — receives data as parameters.
     """
@@ -47,11 +113,18 @@ class PromptManager:
         self.context_store = None
         self.memory = None  # AgentMemory instance
 
-    def update_system_prompt(
+    def update_system_prompt(self, client) -> str:
+        """The system prompt: what stays true for a whole conversation, in
+        every mode. The mode and the experiment's state are ``state_notes``."""
+        return build_system_prompt(microscope=client)
+
+    def state_notes(
         self, experiment, client, mode: str, context_summary: str | None = None, perceiver=None
-    ) -> str:
-        """
-        Rebuild system prompt with current experiment state and connection status.
+    ) -> dict[str, str]:
+        """What the model is told at the start of a turn, as heading -> text:
+        the mode it is in, and the experiment's live state. The conversation
+        sends a note when it differs from the last one under its heading
+        (``ConversationManager.begin_turn``).
 
         Parameters
         ----------
@@ -60,127 +133,58 @@ class PromptManager:
         client : MicroscopeClient or None
             Microscope client for connection status
         mode : str
-            Current mode ("run" or "plan")
+            Current mode ("run", "plan" or "resolution")
         context_summary : str, optional
             AI-generated context summary
-
-        Returns
-        -------
-        str
-            The built system prompt
         """
-        memory_awareness = self.get_cached_memory_awareness()
-
-        if mode == "resolution":
-            return build_resolution_prompt(
-                context_summary=context_summary,
-                memory_awareness=memory_awareness,
+        if mode in MODE_TOOLS:
+            build = build_plan_prompt if mode == "plan" else build_resolution_prompt
+            mode_text = (
+                f"{mode.capitalize()} mode. Until the mode changes, the instructions below "
+                "take the place of the role the system prompt gives you.\n"
+                "Only these tools run in this mode, and a call to any other is refused: "
+                f"{', '.join(sorted(MODE_TOOLS[mode]))}.\n\n{build()}"
             )
-
-        if mode == "plan":
-            active_plan = self.get_active_plan_summary()
-            return build_plan_prompt(
-                context_summary=context_summary,
-                active_plan_summary=active_plan,
-                memory_awareness=memory_awareness,
-            )
-
-        # Execution mode
-        if client:
-            connection_status = {
-                "device_layer": client.is_connected,
-                "sam_detection": client.has_sam,
-            }
         else:
-            connection_status = None
+            mode_text = (
+                "Run mode. The system prompt applies as written, and every tool is "
+                "available. Instructions an earlier mode gave no longer apply."
+            )
 
-        return build_system_prompt(
-            experiment,
-            connection_status,
-            context_summary,
-            memory_awareness=memory_awareness,
-            microscope=client,
-            perceiver=perceiver,
+        connection_status = (
+            {"device_layer": client.is_connected, "sam_detection": client.has_sam}
+            if client
+            else None
         )
+        return {
+            MODE_HEADING: mode_text,
+            STATE_HEADING: build_live_state(
+                experiment,
+                connection_status,
+                context_summary,
+                memory_awareness=self.get_cached_memory_awareness(),
+                perceiver=perceiver,
+                active_plan_summary=self.get_active_plan_summary() if mode == "plan" else None,
+            ),
+        }
 
-    def get_tools_for_mode(self, mode: str, has_microscope: bool) -> list:
-        """
-        Get the Claude tool schemas for the given mode.
+    def get_tools(self) -> list:
+        """The Claude tool schemas: every tool, in every mode, connected or
+        not. The list is part of what the cache and the thinking blocks are
+        bound to, so a mode narrows it by refusing the call (``tool_refusal``)
+        and a tool with no microscope answers that it has none."""
+        return get_tool_registry().get_claude_schemas(has_microscope=True)
 
-        Parameters
-        ----------
-        mode : str
-            Current mode ("run" or "plan")
-        has_microscope : bool
-            Whether microscope is connected
-
-        Returns
-        -------
-        list
-            Tool schemas for Claude API
-        """
-        registry = get_tool_registry()
-        if mode == "resolution":
-            # Resolution mode is paperwork — no microscope, no acquisition,
-            # no plan editing. Just memory recall, lifecycle decisions,
-            # spec application, and the escape-hatch listing.
-            resolution_tool_names = {
-                # Lifecycle (transitions out of resolution mode)
-                "attach_session_to_plan",
-                "mark_session_standalone",
-                "detach_session_from_plan",
-                "mark_plan_item_status",
-                # Plan application
-                "apply_plan_acquisition_spec",
-                # Context recall
-                "recall_campaigns",
-                "recall_learnings",
-                "recall_observations",
-                "recall_context",
-                "recall_sibling_sessions",
-                "summarize_campaign_history",
-                # Escape hatches
-                "list_imaging_candidates",
-                "ask_user_choice",
-            }
-            all_tools = registry.get_claude_schemas(has_microscope=False)
-            return [t for t in all_tools if t["name"] in resolution_tool_names]
-        if mode == "plan":
-            plan_tool_names = {
-                "write_plan",
-                "write_imaging_spec",
-                "create_campaign",
-                "create_plan_item",
-                "update_plan_item",
-                "link_plan_items",
-                "propose_plan",
-                "get_plan_status",
-                "get_plan_item",
-                "move_plan_item",
-                "delete_plan_item",
-                "reorder_plan_items",
-                "update_phase",
-                "delete_phase",
-                "export_plan",
-                "query_lab_history",
-                "check_hardware_capability",
-                "search_literature",
-                "search_strains",
-                "validate_plan",
-                "batch_update_status",
-                "batch_update_spec",
-                "snapshot_plan",
-                "list_plan_versions",
-                "restore_plan_version",
-                "save_plan_template",
-                "list_templates",
-                "apply_template",
-                "ask_user_choice",
-            }
-            all_tools = registry.get_claude_schemas(has_microscope=False)
-            return [t for t in all_tools if t["name"] in plan_tool_names]
-        else:
-            return registry.get_claude_schemas(has_microscope=has_microscope)
+    @staticmethod
+    def tool_refusal(mode: str, tool_name: str) -> str | None:
+        """Why the model may not run this tool in this mode, or None."""
+        allowed = MODE_TOOLS.get(mode)
+        if allowed is None or tool_name in allowed:
+            return None
+        return (
+            f"'{tool_name}' does not run in {mode} mode. "
+            f"The tools of this mode are: {', '.join(sorted(allowed))}."
+        )
 
     def get_cached_memory_awareness(self) -> str:
         """Get memory awareness summary with caching (10-minute TTL)."""
@@ -353,10 +357,11 @@ Write a brief status summary. Examples:
             response = await asyncio.to_thread(
                 self.claude.messages.create,
                 model=settings.models.fast,
-                max_tokens=150,
+                max_tokens=2000,
+                output_config={"effort": "low"},
                 messages=[{"role": "user", "content": prompt}],
             )
-            return response.content[0].text.strip()
+            return "".join(getattr(b, "text", "") for b in response.content).strip()
         except Exception as e:
             logger.warning(f"Failed to generate context summary: {e}")
             return ""

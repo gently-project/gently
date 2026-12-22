@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -130,6 +131,15 @@ def create_router(server) -> APIRouter:
                 pass
         return out
 
+    def _item(cs, item: PlanItem) -> dict:
+        """A plan item for the page. One that inherits its spec also says the
+        acquisition that would run, its own fields laid over its parent's."""
+        d = _serialize(item)
+        if item.inherit_from:
+            spec = cs.resolve_imaging_spec(item)
+            d["effective_acquisition"] = effective_acquisition(asdict(spec)) if spec else None
+        return d
+
     def _root(cs, campaign) -> str:
         return cs.root_campaign_id(campaign.id) or campaign.id
 
@@ -147,7 +157,11 @@ def create_router(server) -> APIRouter:
             except Exception:
                 sessions = []
             trees: list[dict] = []
-            for root in cs.get_root_campaigns():
+            # Every project, the active ones first: a paused or completed one
+            # still holds its sessions and is still a place to look.
+            roots = cs.get_root_campaigns(status=None)
+            roots.sort(key=lambda c: c.status.value != "active")
+            for root in roots:
                 tree = _build_campaign_tree(cs, root.id)
                 if tree is None:
                     continue
@@ -355,6 +369,10 @@ def create_router(server) -> APIRouter:
         client = getattr(server, "claude_async", None)
         if client is not None:
             return client
+        # With no key the client still builds and then fails on the call, and
+        # the item would carry the SDK's error text as its reason.
+        if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+            return None
         try:
             import anthropic
 
@@ -766,7 +784,7 @@ def create_router(server) -> APIRouter:
         sessions = [s for s in all_sessions if s.session_id in item_sids]
 
         return {
-            "item": _serialize(item),
+            "item": _item(cs, item),
             "dependencies": dependencies,
             "dependents": dependents,
             "sessions": [_serialize(s) for s in sessions],
@@ -921,7 +939,7 @@ def create_router(server) -> APIRouter:
         return {
             "campaign": _serialize(campaign),
             "items": sorted(
-                [_serialize(item) for item in items],
+                [_item(cs, item) for item in items],
                 key=lambda x: x.get("phase_order", 0),
             ),
             "status": {

@@ -1788,6 +1788,11 @@
 .pj-tools button:hover { color: var(--text); }
 .pj-menu { position: absolute; top: 28px; right: 8px; z-index: 3; display: grid; gap: 4px; background: var(--bg-card); border: 1px solid var(--border-strong, var(--border)); border-radius: 8px; padding: 8px; font-size: 0.74rem; box-shadow: 0 6px 20px rgba(0,0,0,.35); min-width: 180px; }
 .pj-menu button { text-align: left; color: var(--text); }
+/* a plan row carries the same tools and menu a ledger card did, always in reach */
+.doc-item { position: relative; }
+.doc-item .pj-tools { display: flex; }
+.pj-menu .pj-form { display: flex; gap: 4px; margin: 0; padding: 0; border: 0; }
+.pj-menu .pj-form button { white-space: nowrap; }
 .pj-menu button.danger { color: var(--accent-red); }
 .pj-menu label { display: grid; gap: 2px; color: var(--text-muted); }
 .pj-menu select { font: inherit; font-size: 0.74rem; background: var(--bg-dark); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 2px 4px; }

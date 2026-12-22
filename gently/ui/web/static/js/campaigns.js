@@ -162,6 +162,8 @@ function boot() {
         // A ledger card is itself the way to its details; a click on one of
         // its controls, fields or menus is not.
         if (el.classList.contains('pj-entry') && e.target.closest('input, select, textarea, label, a, .pj-form, .pj-menu, .pj-act, .pj-tools')) return;
+        // The same for a plan row and the menu that opens on it.
+        if (el.classList.contains('doc-item') && e.target.closest('.pj-menu')) return;
         switch (action) {
             case 'select-item':
                 // A card already open in the side panel closes it on a second click.
@@ -406,6 +408,7 @@ function renderNavDashboard() {
         html += `<div class="nav-campaign-item ${isActive ? 'active' : ''}" data-action="open-campaign" data-id="${esc(c.id)}">
             <span class="nav-status-dot st-${c.status || 'active'}"></span>
             <span class="nav-campaign-name">${esc(c.shorthand || c.description)}</span>
+            ${c.status && c.status !== 'active' ? `<span class="pj-muted">${esc(c.status)}</span>` : ''}
             ${total > 0 ? `<span class="nav-campaign-count">${total}</span>` : ''}
         </div>`;
     }
@@ -610,6 +613,8 @@ function renderDocItem(item, taskNum) {
             ${suggestRow}
             ${footer}
         </div>
+        ${suggested ? '' : `<div class="pj-tools"><button data-action="item-menu" data-id="${item.id}" title="Mark done, skip, move or remove" aria-label="Item actions">⋯</button></div>`}
+        ${state.openForm === `menu:${item.id}` ? itemMenu(item) : ''}
     </div>`;
 }
 
@@ -806,6 +811,7 @@ function renderInspector(data) {
             const restRows = renderSpecTable(spec, ACQUISITION_FLAT_KEYS);
             let content = '';
             if (said) content += `<div class="spec-sentence">${esc(said)}${setup ? ` · ${setup}` : ''}</div>`;
+            else if (setup) content += `<div class="spec-sentence">${item.effective_acquisition ? 'Runs what the item it inherits from runs' : 'No acquisition written yet: Operate keeps its own values'} · ${setup}</div>`;
             if (acqRows) content += `<div class="spec-sub">Acquisition <small>what Devices › Operate runs</small></div><table class="spec-table">${acqRows}</table>`;
             if (restRows) content += `<div class="spec-sub">Sample and intention</div><table class="spec-table">${restRows}</table>`;
             if (!acqRows && !restRows) content += '<div class="detail-section-content" style="color:var(--text-muted);font-style:italic">No parameters set yet</div>';
@@ -1077,6 +1083,7 @@ async function submitSessionLink() {
     } catch (err) {
         console.error('Failed to link session:', err);
         if (state._inspectorData) renderInspector(state._inspectorData);
+        showErr($inspectorBody?.lastElementChild, `The session was not linked: ${err.message}`);
     }
 }
 
@@ -1097,6 +1104,7 @@ async function handleSessionDelink(sessionId) {
     } catch (err) {
         console.error('Failed to delink session:', err);
         renderInspector(state._inspectorData);
+        showErr($inspectorBody?.lastElementChild, `The session was not delinked: ${err.message}`);
     }
 }
 
@@ -1588,6 +1596,9 @@ function applyTypeFilter(type) {
     }
 }
 
+// "P2" for an item in the second phase; nothing for one in no phase.
+function phaseTag(n, word = 'P') { return n ? `${word}${n}` : ''; }
+
 // Collect all items from the document tree into a flat array
 function collectAllItems(node, phase, phaseNum) {
     const result = [];
@@ -1640,7 +1651,7 @@ function renderBoardView() {
             html += `<div class="board-card" data-action="select-item" data-id="${item.id}">
                 <div class="board-card-top">
                     <span class="board-card-icon">${icon}</span>
-                    <span class="board-card-phase">P${item._phaseNum}</span>
+                    <span class="board-card-phase">${phaseTag(item._phaseNum)}</span>
                 </div>
                 <div class="board-card-title">${esc(item.title)}</div>
                 ${specLine ? `<div class="board-card-spec">${esc(specLine)}</div>` : ''}
@@ -1683,7 +1694,7 @@ function renderDecideView() {
         const statusClass = item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'active' : '';
 
         html += `<div class="decide-card ${statusClass}" data-action="select-item" data-id="${item.id}">
-            <div class="decide-phase">Phase ${item._phaseNum}</div>
+            <div class="decide-phase">${phaseTag(item._phaseNum, 'Phase ')}</div>
             <div class="decide-header">
                 <span class="decide-status">${STATUS_DOTS[item.status] || '○'}</span>
                 <h3>${esc(item.title)}</h3>
@@ -1766,7 +1777,7 @@ function renderGraphView() {
         const color = phaseColors[ci % phaseColors.length];
         const shortName = lane.name.split(' — ').pop();
         bands += `<rect x="${pad}" y="${lane.top}" width="${svgW - pad * 2}" height="${lane.height}" rx="10" fill="${color}" />`;
-        bands += `<text x="${pad + 10}" y="${lane.top + 16}" class="graph-phase-label">P${lane.pNum} — ${esc(shortName)}</text>`;
+        bands += `<text x="${pad + 10}" y="${lane.top + 16}" class="graph-phase-label">${lane.pNum ? `P${lane.pNum} — ` : ''}${esc(shortName)}</text>`;
     });
 
     // Render edges (hidden by default, shown on node hover)
@@ -1796,7 +1807,7 @@ function renderGraphView() {
                   fill="var(--bg-card)" stroke="${color}" stroke-width="2" />
             <foreignObject x="${p.x + 8}" y="${p.y + 4}" width="${nodeW - 16}" height="${nodeH - 8}">
                 <div xmlns="http://www.w3.org/1999/xhtml" class="graph-node-inner">
-                    <div class="graph-node-top"><span>${icon}</span><span class="graph-node-phase">P${i._phaseNum}</span></div>
+                    <div class="graph-node-top"><span>${icon}</span><span class="graph-node-phase">${phaseTag(i._phaseNum)}</span></div>
                     <div class="graph-node-title">${esc(i.title)}</div>
                     <div class="graph-node-status" style="color:${color}">${STATUS_DOTS[i.status]} ${statusLabel}</div>
                 </div>
@@ -1875,25 +1886,27 @@ function renderMatrixView() {
     const doc = state.docData?.document;
     if (!doc) return;
     const allItems = collectAllItems(doc);
-    const phases = (doc.children || []).filter(c => c.children);
+    // A row per phase, and one before them for the items in no phase.
+    const phases = (doc.children || []).filter(c => c.children).map((phase, idx) => {
+        const name = phase.campaign?.description || phase.title || '';
+        return { label: `P${idx + 1} — ${name.split(' — ').pop() || name}`, items: collectAllItems(phase, name, idx + 1) };
+    });
+    if ((doc.items || []).length) phases.unshift({ label: 'Unassigned', items: allItems.filter(i => !i._phaseNum) });
     const types = state.typeFilter ? [state.typeFilter] : ['imaging', 'bench', 'genetics', 'analysis', 'decision_point'];
     const typeLabels = { imaging: 'Imaging', bench: 'Bench', genetics: 'Genetics', analysis: 'Analysis', decision_point: 'Decisions' };
 
     let html = buildTypeFilterBar(allItems) + '<div class="matrix-view"><table class="matrix-table"><thead><tr><th>Phase</th>';
     types.forEach(t => html += `<th>${typeLabels[t] || esc(t)}</th>`);
     if (types.length > 1) html += '<th>Total</th>';
-    html += '<th>Total</th></tr></thead><tbody>';
+    html += '</tr></thead><tbody>';
 
     const colTotals = {};
     types.forEach(t => colTotals[t] = { total: 0, completed: 0, active: 0 });
     let grandTotal = 0;
 
-    phases.forEach((phase, idx) => {
-        const phaseName = phase.campaign?.description || phase.title || '';
-        const shortName = phaseName.split(' — ').pop() || phaseName;
-        const items = collectAllItems(phase, phaseName, idx + 1);
+    phases.forEach(({ label, items }) => {
         let rowTotal = 0;
-        html += `<tr><td class="matrix-phase">P${idx + 1} — ${esc(shortName)}</td>`;
+        html += `<tr><td class="matrix-phase">${esc(label)}</td>`;
         types.forEach(type => {
             const matching = items.filter(i => i.type === type);
             const done = matching.filter(i => i.status === 'completed').length;
@@ -2014,7 +2027,7 @@ function renderTimelinePlanView() {
                     const dim = isDim(item) ? ' dim' : '';
                     return `<div class="tl-label${dim}" style="top:${idx * rowHeight}px" data-action="select-item" data-id="${item.id}" title="${esc(item.title)}">
                         <span class="tl-label-icon">${icon}</span>
-                        <span class="tl-label-phase">P${item._phaseNum}</span>
+                        <span class="tl-label-phase">${phaseTag(item._phaseNum)}</span>
                         <span class="tl-label-title">${esc(item.title)}</span>
                     </div>`;
                 }).join('')}
@@ -2087,7 +2100,9 @@ async function api(method, url, body) {
 }
 
 // An error is shown beside the control that caused it, never in an alert.
+// A control the page has since redrawn has no place left; the header takes it.
 function showErr(el, msg) {
+    if (!el || !el.isConnected) el = document.getElementById('pj-head');
     const host = el?.closest?.('.pj-form, .pj-headform, .pj-entry, .pj-chip, .pj-head, .pj-card, .pj-newform, .pj-planbar') || el?.parentElement;
     if (!host) return;
     let box = host.querySelector(':scope > .pj-err');
@@ -2164,13 +2179,14 @@ function specSummary(s) {
     return [head, body, tail].filter(Boolean).join(' · ');
 }
 
-// An item can be set up on Devices › Operate once its acquisition is the
-// person's: typed, accepted, or never drafted.
+// Any imaging item in the plan can be set up on Devices › Operate, with the
+// acquisition it has or the pane's own values. The one that waits is a draft
+// by Gently nobody has accepted: its acquisition is not the person's yet.
 function canSetUp(it) {
-    const s = it.imaging_spec;
-    if (!s || !s.acquisition || it.type !== 'imaging') return false;
-    const d = s.draft;
-    return !d || d.status === 'accepted' || (s.provenance && s.provenance.acquisition && s.provenance.acquisition.source === 'typed');
+    if (it.type !== 'imaging' || it.status === 'proposed') return false;
+    const s = it.imaging_spec || {};
+    const typed = s.provenance && s.provenance.acquisition && s.provenance.acquisition.source === 'typed';
+    return !(s.draft && s.draft.status === 'drafted') || !!typed;
 }
 
 function setUpOnDevices(it) {
@@ -2179,10 +2195,13 @@ function setUpOnDevices(it) {
         id: it.id,
         title: it.title,
         project: { id: state.activeCampaignId, name: campaign.shorthand || campaign.description || '' },
-        structure: it.imaging_spec.acquisition,
+        // Its own acquisition, else the one it inherits, else none: the pane keeps its values.
+        structure: (it.imaging_spec && it.imaging_spec.acquisition) || it.effective_acquisition || null,
     };
     try { sessionStorage.setItem('gently-setup-item', JSON.stringify(detail)); } catch (_) { /* fine */ }
     if (typeof switchTab === 'function') switchTab('devices');
+    // Devices may be on its map or its table; the item is set up in Operate.
+    if (typeof DevicesManager !== 'undefined') DevicesManager.switchView('operate');
     window.dispatchEvent(new CustomEvent('gently:setup-item', { detail }));
 }
 
@@ -2362,7 +2381,7 @@ const ProjectTools = {
     async set(tools) {
         try {
             state.ptools = (await api('PUT', `/api/campaigns/${enc(state.activeCampaignId)}/tools`, { tools })).tools;
-        } catch (err) { showErr(err.message); return; }
+        } catch (err) { showErr(document.getElementById('stream'), `The project's tools did not change: ${err.message}`); return; }
         renderCanvas();
     },
 };
@@ -2382,7 +2401,7 @@ const Stream = {
     async add(text) {
         try {
             await api('POST', '/api/notebook/notes', { body: text, projects: [state.activeCampaignId] });
-        } catch (err) { showErr(err.message); return; }
+        } catch (err) { showErr(document.getElementById('stream-line'), `The line was not filed: ${err.message}`); return; }
         await loadSection();
     },
 };
@@ -2495,13 +2514,13 @@ const FiguresTool = {
         try {
             const saved = await api('PUT', `/api/campaigns/${P}/recipes/${enc(name)}`, next);
             this.recipes = [...(this.recipes || []).filter(r => r.name !== saved.name), saved].sort((a, b) => a.name.localeCompare(b.name));
-        } catch (err) { showErr(err.message); return; }
+        } catch (err) { showErr(this.el, `The figure "${name}" was not saved: ${err.message}`); return; }
         this.paint();
     },
 
     async remove(name) {
         const P = enc(this.pid);
-        try { await api('DELETE', `/api/campaigns/${P}/recipes/${enc(name)}`); } catch (err) { showErr(err.message); return; }
+        try { await api('DELETE', `/api/campaigns/${P}/recipes/${enc(name)}`); } catch (err) { showErr(this.el, `The figure "${name}" was not removed: ${err.message}`); return; }
         this.recipes = (this.recipes || []).filter(r => r.name !== name);
         this.paint();
     },
@@ -2552,39 +2571,20 @@ function dotFor(status) {
     return { completed: 'done', in_progress: 'live', skipped: 'skip', blocked: 'err', proposed: 'plan' }[status] || 'plan';
 }
 
-function draftBlock(it) {
-    const d = it.imaging_spec && it.imaging_spec.draft;
-    const tactics = (it.imaging_spec && it.imaging_spec.tactics) || [];
-    const asking = state.openForm === `redraft:${it.id}`;
-    const askForm = asking ? `<div class="pj-form pj-redraft"><input data-field="note" placeholder="add a constraint, e.g. only 488, two embryos"><div class="pj-act"><button data-action="item-redraft" data-id="${esc(it.id)}">Ask again</button><button data-action="form-close">Cancel</button></div></div>` : '';
-    if (!d) {
-        if (it.type !== 'imaging' || specSummary(it.imaging_spec)) return '';
-        return `<div class="pj-m pj-nospec">no spec yet · <button class="pj-link ai" data-action="item-draft" data-id="${esc(it.id)}" title="Ask Gently to draft the spec from the sentence">ask Gently to draft it</button></div>`;
-    }
-    const tacticLine = tactics.length ? `<div class="pj-m pj-tactics">${tactics.map(t => `<span class="pj-chip">${esc(t.kind || 'tactic')}</span> ${esc(t.name || '')}${t.structure && t.structure.steps ? ` · ${t.structure.steps.length} steps` : ''}`).join(' · ')}</div>` : '';
-    const assumptions = (d.assumptions || []).length ? `<div class="pj-m pj-assume">${(d.assumptions || []).map(a => `<span>· ${esc(a)}</span>`).join(' ')}</div>` : '';
-    if (d.status === 'drafting') {
-        return `<div class="pj-m pj-draft"><span class="pj-dot live pulse"></span> Gently is drafting the spec from the sentence…</div>`;
-    }
-    if (d.status === 'unavailable') {
-        return `<div class="pj-m pj-draft"><span class="pj-chip">no draft</span> ${esc((d.assumptions || [])[0] || 'no model to ask')} · <button class="pj-link ai" data-action="item-draft" data-id="${esc(it.id)}">try again</button></div>`;
-    }
-    if (d.status === 'accepted') {
-        return `${tacticLine}<div class="pj-m pj-draft"><span class="pj-chip">spec accepted</span>${d.rationale ? ` ${esc(d.rationale)}` : ''}</div>`;
-    }
-    return `${tacticLine}
-        <div class="pj-m pj-draft"><span class="pj-chip ai">drafted by Gently</span>${d.rationale ? ` ${esc(d.rationale)}` : ''}</div>
-        ${assumptions}
-        <div class="pj-act"><button data-action="item-accept-spec" data-id="${esc(it.id)}" title="Make the drafted fields yours">Accept spec</button><button data-action="select-item" data-id="${esc(it.id)}">Edit</button><button data-action="form-open" data-form="redraft:${esc(it.id)}">Ask again</button></div>
-        ${askForm}`;
-}
-
 function itemMenu(it) {
     const phases = phasesOf().filter(p => p.id !== it.campaign_id);
     const others = allItems().filter(x => x.id !== it.id && !(it.depends_on || []).includes(x.id));
+    const closed = it.status === 'completed' || it.status === 'skipped';
+    const attr = v => esc(v || '').replace(/"/g, '&quot;');
     return `<div class="pj-menu">
-        <button data-action="item-draft" data-id="${esc(it.id)}" class="ai" title="Ask Gently to draft the spec from the sentence; it lists its assumptions">Draft spec with Gently</button>
-        <button data-action="item-skip" data-id="${esc(it.id)}">Skip</button>
+        <div class="pj-form"><input data-field="outcome" value="${attr(it.outcome)}" placeholder="What came of it (optional)">
+            ${it.status === 'completed'
+                ? `<button data-action="outcome-save" data-id="${esc(it.id)}">Save outcome</button>`
+                : `<button data-action="item-complete" data-id="${esc(it.id)}">Mark done</button>`}</div>
+        ${closed
+            ? `<button data-action="item-accept" data-id="${esc(it.id)}">Put back in the plan</button>`
+            : `<button data-action="item-skip" data-id="${esc(it.id)}">Skip</button>`}
+        ${it.type === 'imaging' ? `<button data-action="item-draft" data-id="${esc(it.id)}" class="ai" title="Ask Gently to draft the spec from the sentence; it lists its assumptions">Draft spec with Gently</button>` : ''}
         <button data-action="item-remove" data-id="${esc(it.id)}" class="danger">Remove</button>
         ${phases.length ? `<label>Move to <select data-action="item-move" data-id="${esc(it.id)}"><option value="">a phase…</option>${phases.map(p => `<option value="${esc(p.id)}">${esc(p.description || p.shorthand)}</option>`).join('')}</select></label>` : ''}
         ${others.length ? `<label>Depends on <select data-action="item-depends" data-id="${esc(it.id)}"><option value="">an item…</option>${others.map(o => `<option value="${esc(o.id)}">${esc(o.title)}</option>`).join('')}</select></label>` : ''}
@@ -3051,12 +3051,6 @@ async function projectAction(action, el, e) {
             case 'item-draft':
                 await draftItem(id, null);
                 return;
-            case 'item-redraft': {
-                const f = el.closest('.pj-form');
-                const note = f ? (fields(f).note || '') : '';
-                await draftItem(id, note);
-                return;
-            }
             case 'dep-add':
                 if (!el.value) return;
                 await api('POST', `/api/campaigns/${P}/items/${enc(id)}/depends`, { depends_on: el.value });
@@ -3135,14 +3129,16 @@ async function projectAction(action, el, e) {
             case 'search-pick': await pickSearch(Number(el.dataset.idx)); return;
             case 'search-keep': await keepText(); return;
             case 'item-accept':
-                await api('POST', `/api/campaigns/${P}/items/${enc(id)}/status`, { status: 'planned' });
-                await reloadProject();
-                return;
             case 'item-skip':
-                await api('POST', `/api/campaigns/${P}/items/${enc(id)}/status`, { status: 'skipped' });
+            case 'item-complete': {
+                const status = { 'item-accept': 'planned', 'item-skip': 'skipped', 'item-complete': 'completed' }[action];
+                const outcome = action === 'item-complete' ? (fields(el.closest('.pj-form')).outcome || null) : null;
+                await api('POST', `/api/campaigns/${P}/items/${enc(id)}/status`, { status, outcome });
                 state.openForm = null;
                 await reloadProject();
+                if (state.selectedItemId === id) selectItem(id).catch(() => {});
                 return;
+            }
             case 'item-remove':
                 await api('DELETE', `/api/campaigns/${P}/items/${enc(id)}`);
                 state.openForm = null;
@@ -3241,7 +3237,7 @@ async function projectAction(action, el, e) {
                 return;
         }
     } catch (err) {
-        showErr(el, err.message);
+        showErr(el, `${action.replace(/-/g, ' ')} did not go through: ${err.message}`);
     }
 }
 
