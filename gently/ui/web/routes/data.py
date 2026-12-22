@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -1258,8 +1259,8 @@ def create_router(server) -> APIRouter:
     # --- Restart-required settings.py editors (persisted to config/settings.local.yml) ---
     # The allowlist is the settings registry's: every setting it keeps in the
     # overrides file, and nothing else. It used to be a second list, here, that
-    # had to be kept in step by hand. Ports, hosts, model ids, the storage root
-    # and secrets are not in the registry as editable, so they are not here.
+    # had to be kept in step by hand. Ports, hosts, the storage root and secrets
+    # are not in the registry as editable, so they are not here.
     from gently.ui.web import settings_registry as _registry
 
     def _getter(source: str):
@@ -1271,6 +1272,7 @@ def create_router(server) -> APIRouter:
             "label": st.label,
             "type": _registry.override_type(st),
             "group": st.group or _registry_category_label(st.category),
+            "pattern": st.pattern,
             "get": _getter(st.source),
         }
         for st in _registry.env_settings()
@@ -1394,6 +1396,7 @@ def create_router(server) -> APIRouter:
         from gently.settings import settings as S
 
         allowed = {k["env"]: k["type"] for k in _override_keys}
+        patterns = {k["env"]: k["pattern"] for k in _override_keys}
         updates = {}
         for k, v in (payload or {}).items():
             if k not in allowed:
@@ -1406,6 +1409,8 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=400, detail=f"{k}: invalid {allowed[k]} value"
                 ) from None
+            if patterns[k] and not re.fullmatch(patterns[k], updates[k]):
+                raise HTTPException(status_code=400, detail=f"{k}: {v!r} is not a value it takes")
         existing = _read_settings_local()
         before = dict(existing)
         existing.update(updates)

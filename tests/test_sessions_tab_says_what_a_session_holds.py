@@ -367,7 +367,7 @@ class TestNaming:
         }
         create = server.agent_bridge.agent.claude.with_options.return_value.messages.create
         sent = create.call_args.kwargs
-        assert "embryo_1" in sent["messages"][0]["content"] and sent["max_tokens"] == 200
+        assert "embryo_1" in sent["messages"][0]["content"] and sent["max_tokens"] == 1500
 
     def test_a_model_that_does_not_answer_in_json_falls_back(self, store):
         sid = _session_with_a_run(store)

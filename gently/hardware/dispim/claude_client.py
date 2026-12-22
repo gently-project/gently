@@ -21,11 +21,15 @@ from pathlib import Path
 from typing import cast
 
 import anthropic
-from anthropic.types import MessageParam, TextBlock
+from anthropic.types import MessageParam
 
 from gently.settings import settings
 
 from .plans.calibration import EMBRYO_CENTERING_PROMPT, EMBRYO_EDGE_PROMPT
+
+# The model thinks before it answers, and the thinking counts toward
+# max_tokens: a cap sized for a one-line answer would be spent before the answer.
+_THINKING_ROOM = 2000
 
 _MEDIA_TYPE_MAP = {
     ".png": "image/png",
@@ -191,7 +195,8 @@ class AsyncClaudeClient:
             response = await asyncio.wait_for(
                 self.client.messages.create(
                     model=self.model,
-                    max_tokens=self.max_tokens,
+                    max_tokens=self.max_tokens + _THINKING_ROOM,
+                    output_config={"effort": "low"},
                     messages=cast(
                         list[MessageParam],
                         [
@@ -216,7 +221,7 @@ class AsyncClaudeClient:
             )
 
             # Extract text response
-            response_text = cast(TextBlock, response.content[0]).text
+            response_text = "".join(getattr(b, "text", "") for b in response.content)
 
             # Parse yes/no response
             is_visible, description = self.parse_yes_no_response(response_text)
@@ -283,7 +288,8 @@ class AsyncClaudeClient:
             response = await asyncio.wait_for(
                 self.client.messages.create(
                     model=self.model,
-                    max_tokens=self.max_tokens,
+                    max_tokens=self.max_tokens + _THINKING_ROOM,
+                    output_config={"effort": "low"},
                     messages=cast(
                         list[MessageParam],
                         [
@@ -308,7 +314,7 @@ class AsyncClaudeClient:
             )
 
             # Extract text response
-            response_text = cast(TextBlock, response.content[0]).text
+            response_text = "".join(getattr(b, "text", "") for b in response.content)
 
             # Parse response - now 3 lines: yes/no, score, description
             lines = response_text.strip().split("\n")
@@ -426,7 +432,8 @@ Selected position shows sharp embryo boundaries with maximum contrast and detail
             response = await asyncio.wait_for(
                 self.client.messages.create(
                     model=self.model,
-                    max_tokens=150,  # Slightly longer for reasoning
+                    max_tokens=150 + _THINKING_ROOM,
+                    output_config={"effort": "low"},
                     messages=cast(
                         list[MessageParam],
                         [
@@ -451,7 +458,7 @@ Selected position shows sharp embryo boundaries with maximum contrast and detail
             )
 
             # Extract response
-            response_text = cast(TextBlock, response.content[0]).text
+            response_text = "".join(getattr(b, "text", "") for b in response.content)
             lines = response_text.strip().split("\n", 1)
 
             decision = lines[0].strip().upper()
@@ -551,7 +558,8 @@ Center position shows sharpest nuclear boundaries with maximum contrast."""
             response = await asyncio.wait_for(
                 self.client.messages.create(
                     model=self.model,
-                    max_tokens=100,
+                    max_tokens=100 + _THINKING_ROOM,
+                    output_config={"effort": "low"},
                     messages=cast(
                         list[MessageParam],
                         [
@@ -576,7 +584,7 @@ Center position shows sharpest nuclear boundaries with maximum contrast."""
             )
 
             # Parse response
-            response_text = cast(TextBlock, response.content[0]).text.strip()
+            response_text = "".join(getattr(b, "text", "") for b in response.content).strip()
             lines = response_text.split("\n", 1)
 
             # Extract selected label (first non-empty character that's a valid label)

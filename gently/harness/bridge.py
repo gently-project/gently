@@ -1943,6 +1943,8 @@ class AgentBridge:
         lines = ["Recent Conversation"]
         for msg in history:
             role = msg.get("role", "?")
+            if role == "system":  # the app's own notes to the model
+                continue
             content = msg.get("content", "")
             if isinstance(content, list):
                 # Extract text blocks

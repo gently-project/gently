@@ -8,7 +8,6 @@ experiment orchestration and session persistence.
 import asyncio
 import json
 import logging
-import re
 import time
 from typing import Any
 
@@ -17,27 +16,36 @@ from ..settings import settings
 logger = logging.getLogger(__name__)
 
 
-def _extend_tool_calls(out: list[dict[str, Any]], content_blocks) -> None:
-    """Append every tool_use block in content_blocks to out.
+# The API retries a turn the model declined on another model, in the same
+# call. anthropic 0.105 has no parameter for it, so it goes in the body.
+_FALLBACK = {
+    "extra_headers": {"anthropic-beta": "server-side-fallback-2026-07-01"},
+    "extra_body": {"fallbacks": "default"},
+}
 
-    Tolerates absent attributes (some SDK versions / mock objects) so it
-    never crashes the live agent on a content-shape surprise.
-    """
-    if not content_blocks:
-        return
-    for block in content_blocks:
-        try:
-            if getattr(block, "type", None) != "tool_use":
-                continue
-            out.append(
-                {
-                    "name": getattr(block, "name", None),
-                    "input": getattr(block, "input", None),
-                    "id": getattr(block, "id", None),
-                }
-            )
-        except Exception:
-            continue
+DECLINED = "(The request was declined by the model's safety system. Try rephrasing.)"
+
+
+def needs_data_retention(err) -> bool:
+    """The one 400 that is about the organisation and not the request: the
+    model wants 30-day data retention and the organisation keeps none. Every
+    other 400 says the request is wrong, and must be seen."""
+    from anthropic import BadRequestError
+
+    return isinstance(err, BadRequestError) and "data retention" in str(err).lower()
+
+
+def after_a_model_switch(content) -> list:
+    """What of a reply is kept when the API changed models partway (a
+    ``fallback`` block marks where): before the last switch, the first model's
+    thinking and tool calls are neither sent back nor run. The block stays
+    where it was; the API reads the thinking around it by its position."""
+    kinds = [getattr(b, "type", None) for b in content]
+    if "fallback" not in kinds:
+        return list(content)
+    last = len(kinds) - 1 - kinds[::-1].index("fallback")
+    dropped = ("thinking", "redacted_thinking", "tool_use")
+    return [b for i, b in enumerate(content) if i >= last or kinds[i] not in dropped]
 
 
 class ConversationManager:
@@ -45,9 +53,9 @@ class ConversationManager:
     Manages Claude API conversations, tool execution, and token tracking.
 
     This class owns the conversation history and all LLM interaction logic:
-    - Streaming and non-streaming API calls with retry
+    - The streaming API call, with retry
     - Tool execution via the tool registry
-    - Token usage tracking and cost estimation
+    - Token usage tracking
     - Quick response shortcuts (no API call needed)
     """
 
@@ -74,8 +82,14 @@ class ConversationManager:
 
         # Decision capture for orchestrator A/B testing. Set by the agent
         # alongside the EventCapture once the session folder is known. None
-        # = no capture, so tests / harnesses without a session still work.
+        # = no capture. Nothing calls _write_production_decision today: its
+        # one caller was the non-streaming call, which nothing called
+        # (docs/EVAL.md, step 4, is to call it from the streamed turn).
         self.decision_log = None
+
+        # Asked before a tool the model called is run: the reason it may not
+        # run now, or None. Set by the agent (a mode's tools).
+        self.tool_gate = None
 
     # ===== Quick Response =====
 
@@ -140,216 +154,6 @@ class ConversationManager:
 
         return None
 
-    # ===== Thinking Decision =====
-
-    def should_use_thinking(self, message: str, mode: str) -> bool:
-        """
-        Determine if extended thinking should be enabled for this message.
-
-        Auto-triggers for plan mode, explicit thinking requests,
-        calibration operations, image analysis, and complex queries.
-        """
-        if mode == "plan":
-            return True
-
-        msg_lower = message.lower()
-
-        if re.search(r"\bthink(ing)?\b", message, re.IGNORECASE):
-            return True
-        if re.search(r"\bcalibrat", msg_lower):
-            return True
-        if re.search(r"\b(plan|timelapse|time-lapse|acquisition)\b", msg_lower):
-            return True
-        if re.search(
-            r"\b(analy[sz]e|look at|check|inspect|review).*(image|volume|embryo)", msg_lower
-        ):
-            return True
-        if re.search(r"\b(all|every|each)\s+(embryo|sample)", msg_lower):
-            return True
-        if re.search(
-            r"\b(first|then|after|next|finally)\b.*\b(first|then|after|next|finally)\b", msg_lower
-        ):
-            return True
-        if re.search(r"\b(why|problem|issue|error|wrong|fail|debug|troubleshoot)", msg_lower):
-            return True
-
-        return False
-
-    # ===== Non-Streaming API Call =====
-
-    async def _create_with_refusal_fallback(self, api_kwargs):
-        """messages.create with main-tier resilience: if the model rejects the
-        request with a 400 (e.g. Fable 5 under <30-day org data retention, or
-        unavailable) OR declines it (stop_reason="refusal", empty content), retry
-        the SAME request once on the fallback model (Opus 4.8) — so gently keeps
-        working whether or not Fable 5 is currently serviceable. The moment the
-        org retention is fixed, Fable 5 serves with no code change."""
-        from anthropic import BadRequestError
-
-        fb = settings.models.refusal_fallback
-        model = api_kwargs.get("model")
-        try:
-            response = await self._call_api_with_retry(self.claude.messages.create, **api_kwargs)
-        except BadRequestError:
-            if not fb or fb == model:
-                raise
-            logger.warning("Model %s rejected the request (400); falling back to %s", model, fb)
-            return await self._call_api_with_retry(
-                self.claude.messages.create, **{**api_kwargs, "model": fb}
-            )
-        if response.stop_reason == "refusal" and fb and fb != model:
-            logger.warning("Model %s declined the turn; retrying on %s", model, fb)
-            response = await self._call_api_with_retry(
-                self.claude.messages.create, **{**api_kwargs, "model": fb}
-            )
-        return response
-
-    async def call_claude(
-        self, user_message: str, system_prompt, tools, mode: str, auto_save_fn
-    ) -> str:
-        """
-        Call Claude API with full context and tool access (non-streaming).
-
-        Parameters
-        ----------
-        user_message : str
-            User message
-        system_prompt : list
-            Cached system prompt blocks
-        tools : list
-            Tool schemas for current mode
-        mode : str
-            Current mode ("run" or "plan")
-        auto_save_fn : callable
-            Callback for auto-saving session
-
-        Returns
-        -------
-        str
-            Claude's response text
-        """
-        start_time = time.time()
-
-        use_thinking = self.should_use_thinking(user_message, mode)
-
-        # Start interaction logging
-        interaction = None
-        if self.interaction_logger:
-            interaction = self.interaction_logger.start_interaction(
-                user_prompt=user_message,
-                system_state={
-                    "acquisition_status": "unknown",
-                },
-            )
-
-        # Snapshot inputs for decision capture BEFORE the tool loop starts
-        # appending to conversation_history. This is the state shadow
-        # candidates would need to reproduce production's input — same
-        # system_prompt and same starting messages.
-        decision_prompt_hash = None
-        if self.decision_log is not None:
-            try:
-                from gently.eval import prompt_hash as _prompt_hash
-
-                decision_prompt_hash = _prompt_hash(
-                    system_prompt,
-                    list(self.conversation_history),
-                )
-            except Exception:
-                logger.exception("Failed to compute decision prompt_hash")
-
-        tool_calls_collected: list[dict[str, Any]] = []
-        assistant_message = ""
-        error_occurred = None
-
-        try:
-            api_kwargs = {
-                "model": self.model,
-                "system": system_prompt,
-                "messages": self.conversation_history,
-                "tools": tools,
-                "max_tokens": 16000 if use_thinking else 4096,
-            }
-            if use_thinking:
-                # Fable 5 / Opus 4.8 reject thinking budget_tokens (400) — thinking
-                # is adaptive; control depth via effort instead of a token budget.
-                api_kwargs["output_config"] = {"effort": "high" if mode == "plan" else "medium"}
-
-            response = await self._create_with_refusal_fallback(api_kwargs)
-            self._track_token_usage(response)
-            _extend_tool_calls(tool_calls_collected, response.content)
-
-            # Process tool calls
-            while response.stop_reason == "tool_use":
-                tool_results = await self._execute_tools_with_logging(response.content, interaction)
-
-                self.conversation_history.append({"role": "assistant", "content": response.content})
-                self.conversation_history.append({"role": "user", "content": tool_results})
-
-                api_kwargs["messages"] = self.conversation_history
-                response = await self._create_with_refusal_fallback(api_kwargs)
-                self._track_token_usage(response)
-                _extend_tool_calls(tool_calls_collected, response.content)
-
-            # Extract text response. Fable 5 may refuse (stop_reason="refusal")
-            # with empty content — surface it instead of returning blank.
-            if response.stop_reason == "refusal":
-                assistant_message = (
-                    "(The request was declined by the model's safety system. Try rephrasing.)"
-                )
-            else:
-                assistant_message = ""
-                for block in response.content:
-                    if hasattr(block, "text"):
-                        assistant_message += block.text
-
-            self.conversation_history.append({"role": "assistant", "content": response.content})
-
-        except Exception as e:
-            import traceback
-
-            error_occurred = str(e)
-            error_tb = traceback.format_exc()
-            assistant_message = f"Error: {error_occurred}"
-
-            if interaction and self.interaction_logger:
-                self.interaction_logger.complete_interaction(
-                    interaction=interaction,
-                    assistant_response=assistant_message,
-                    total_duration_seconds=time.time() - start_time,
-                    error=error_occurred,
-                    error_traceback=error_tb,
-                )
-            self._write_production_decision(
-                user_message=user_message,
-                tool_calls=tool_calls_collected,
-                response_text=assistant_message,
-                duration_ms=(time.time() - start_time) * 1000.0,
-                prompt_hash_value=decision_prompt_hash,
-                error=error_occurred,
-            )
-            raise
-
-        if interaction and self.interaction_logger:
-            self.interaction_logger.complete_interaction(
-                interaction=interaction,
-                assistant_response=assistant_message,
-                total_duration_seconds=time.time() - start_time,
-            )
-
-        self._write_production_decision(
-            user_message=user_message,
-            tool_calls=tool_calls_collected,
-            response_text=assistant_message,
-            duration_ms=(time.time() - start_time) * 1000.0,
-            prompt_hash_value=decision_prompt_hash,
-            error=None,
-        )
-
-        auto_save_fn()
-
-        return assistant_message
-
     def _write_production_decision(
         self,
         *,
@@ -389,13 +193,50 @@ class ConversationManager:
         except Exception:
             logger.exception("Failed to write production Decision")
 
+    # ===== A Turn Begins =====
+
+    def begin_turn(self, user_message: str, notes: dict[str, str]) -> None:
+        """Append the user's message, then whatever of the app's state changed.
+
+        The system prompt and the tool list are sent unchanged for a whole
+        conversation: the prompt cache is keyed on them, and the current models
+        reject a thinking block sent back after anything before it was edited.
+        So the mode and the experiment's state reach the model as a ``system``
+        message after the user's, appended and never rewritten. ``notes`` maps a
+        heading to its text, and a note is sent when it differs from the last
+        one sent under that heading.
+        """
+        history = self.conversation_history
+        # A turn that died before its reply leaves a system message last, and
+        # a user message may not follow one. Nothing comes after it, so
+        # dropping it edits nothing a thinking block is bound to.
+        while history and history[-1].get("role") == "system":
+            history.pop()
+        history.append({"role": "user", "content": user_message})
+
+        sent: dict[str, str] = {}
+        for msg in history:
+            if msg.get("role") == "system":
+                for block in msg["content"]:
+                    sent[block["text"].partition("\n")[0]] = block["text"]
+        changed = [
+            {"type": "text", "text": f"{heading}\n{text}"}
+            for heading, text in notes.items()
+            if sent.get(heading) != f"{heading}\n{text}"
+        ]
+        if changed:
+            history.append({"role": "system", "content": changed})
+
     # ===== Dry-Run Tool Call (Benchmarking) =====
 
-    async def get_tool_call(self, user_message: str, system_prompt, tools) -> dict | None:
+    async def get_tool_call(
+        self, user_message: str, system_prompt, tools, notes: dict[str, str] | None = None
+    ) -> dict | None:
         """
         Get what tool Claude would call without executing it (dry-run mode).
 
-        Used for benchmarking tool selection accuracy.
+        Used for benchmarking tool selection accuracy. The conversation is left
+        as it was.
 
         Parameters
         ----------
@@ -405,6 +246,8 @@ class ConversationManager:
             Cached system prompt
         tools : list
             Tool schemas
+        notes : dict, optional
+            The mode and live state, as ``begin_turn`` takes them
 
         Returns
         -------
@@ -413,8 +256,9 @@ class ConversationManager:
         """
         start_time = time.time()
 
-        messages = self.conversation_history.copy()
-        messages.append({"role": "user", "content": user_message})
+        kept = list(self.conversation_history)
+        self.begin_turn(user_message, notes or {})
+        messages, self.conversation_history = self.conversation_history, kept
 
         try:
             api_kwargs = {
@@ -423,6 +267,7 @@ class ConversationManager:
                 "messages": messages,
                 "tools": tools,
                 "max_tokens": 4096,
+                "output_config": {"effort": "medium"},
             }
 
             response = await self._call_api_with_retry(self.claude.messages.create, **api_kwargs)
@@ -451,78 +296,6 @@ class ConversationManager:
             logger.error(f"Error in get_tool_call: {e}")
             raise
 
-    # ===== Tool Execution =====
-
-    async def _execute_tools_with_logging(self, content_blocks, interaction) -> list[dict]:
-        """
-        Execute Claude's tool calls with interaction logging.
-
-        Parameters
-        ----------
-        content_blocks : list
-            Content blocks from Claude response
-        interaction : InteractionRecord
-            Current interaction being logged
-
-        Returns
-        -------
-        list of dict
-            Tool result content blocks
-        """
-        from gently.app.tools.interaction_tools import CHOICE_RESPONSE_TYPE
-
-        results = []
-
-        for block in content_blocks:
-            if block.type == "tool_use":
-                start_time = time.time()
-                is_error = False
-                error_message = None
-
-                try:
-                    result = await self._execute_single_tool(block.name, block.input)
-
-                    if self.choice_handler and isinstance(result, str):
-                        try:
-                            choice_data = json.loads(result)
-                            if (
-                                isinstance(choice_data, dict)
-                                and choice_data.get("_type") == CHOICE_RESPONSE_TYPE
-                            ):
-                                user_selection = await self.choice_handler(choice_data)
-                                result = user_selection
-                        except (json.JSONDecodeError, TypeError):
-                            pass
-
-                except Exception as e:
-                    result = f"Error: {str(e)}"
-                    is_error = True
-                    error_message = str(e)
-
-                duration = time.time() - start_time
-
-                if interaction and self.interaction_logger:
-                    self.interaction_logger.record_tool_call(
-                        interaction=interaction,
-                        tool_name=block.name,
-                        tool_input=block.input,
-                        result=result,
-                        duration_seconds=duration,
-                        is_error=is_error,
-                        error_message=error_message,
-                    )
-
-                results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": result,
-                        "is_error": is_error,
-                    }
-                )
-
-        return results
-
     # ===== Streaming API Call =====
 
     async def call_claude_stream(self, system_prompt, tools, tool_label_fn, auto_save_fn):
@@ -545,7 +318,7 @@ class ConversationManager:
         dict
             Chunks as they arrive from Claude
         """
-        from anthropic import APIStatusError, BadRequestError
+        from anthropic import APIStatusError
 
         # Live streaming: a worker thread drains the SDK's (blocking) stream and
         # pushes each event onto an asyncio queue as it arrives, so this coroutine
@@ -571,11 +344,16 @@ class ConversationManager:
                         messages=self.conversation_history,
                         tools=tools,
                         max_tokens=16000,
-                        # Adaptive thinking with a streamed, human-readable summary —
-                        # this is what fills the "working…" wait. Opus 4.8 defaults to
-                        # display="omitted" (empty thinking text), so it must be set.
+                        # Thinking is always on; "summarized" returns a readable
+                        # summary of it (the default is empty text), which is what
+                        # fills the "working…" wait. Each summary arrives when its
+                        # thinking ends, not as it is written.
                         thinking={"type": "adaptive", "display": "summarized"},
                         output_config={"effort": "medium"},
+                        # The conversation so far is read from the cache on the
+                        # next request; the system prompt carries its own marker.
+                        cache_control={"type": "ephemeral"},
+                        **(_FALLBACK if fb else {}),
                     ) as stream:
                         for event in stream:
                             loop.call_soon_threadsafe(queue.put_nowait, event)
@@ -627,11 +405,12 @@ class ConversationManager:
             err = sink.get("error")
             if err is None:
                 break
-            # Fable 5 under <30-day data retention (or unavailable) rejects with a
-            # 400 — fall back to Opus 4.8. Only safe before any partial was streamed.
-            if isinstance(err, BadRequestError) and fb and fb != model_in_use and not yielded_any:
+            # Only this 400 changes models. Any other one (an edited history, a
+            # bad schema, a parameter the model does not take) is raised below.
+            if needs_data_retention(err) and fb and fb != model_in_use and not yielded_any:
                 logger.warning(
-                    "Stream model %s rejected the request (400); falling back to %s",
+                    "%s needs 30-day data retention, which this organisation does not "
+                    "keep; this request runs on %s instead",
                     model_in_use,
                     fb,
                 )
@@ -667,26 +446,17 @@ class ConversationManager:
         full_text = sink["full_text"]
         self._track_token_usage(final_message)
 
-        # Refusal → retry on the fallback model. Re-streaming live is only safe when
-        # the refusal came before any visible output (pre-output refusals carry empty
-        # content, so nothing was yielded); otherwise we keep the partial we showed.
-        if final_message.stop_reason == "refusal" and fb and model_in_use != fb and not full_text:
-            logger.warning("Model %s declined the streamed turn; retrying on %s", model_in_use, fb)
-            sink = {}
-            async for chunk in _stream_live(fb, sink):
-                yield chunk
-            model_in_use = fb
-            final_message = sink["final"]
-            full_text = sink["full_text"]
-            self._track_token_usage(final_message)
-
-        # Last resort: if even the fallback declined, surface it and stop.
+        # A declined turn was already retried by the API on another model
+        # (_FALLBACK), so a refusal here is the whole chain's. Say so, and keep
+        # the turn in the history: a user message with no reply after it would
+        # leave the next request malformed.
         if final_message.stop_reason == "refusal":
-            logger.warning("Claude declined the request (model=%s)", model_in_use)
-            yield {
-                "type": "text",
-                "text": "(The request was declined by the model's safety system. Try rephrasing.)",
-            }
+            logger.warning("Claude declined the request (model=%s)", final_message.model)
+            yield {"type": "text", "text": DECLINED}
+            self.conversation_history.append(
+                {"role": "assistant", "content": [{"type": "text", "text": DECLINED}]}
+            )
+            auto_save_fn()
             return
 
         # Diagnostic: per-response counts. DEBUG, not WARNING — stop_reason=tool_use
@@ -721,7 +491,7 @@ class ConversationManager:
                 joined_text[:200],
             )
 
-        response_content = final_message.content
+        response_content = after_a_model_switch(final_message.content)
 
         # Process tool calls if any
         if final_message.stop_reason == "tool_use":
@@ -1010,6 +780,9 @@ class ConversationManager:
             Execution context (agent, client, etc.).
             If None, uses self._tool_context (set by agent).
         """
+        refused = self.tool_gate(tool_name) if self.tool_gate else None
+        if refused:
+            return refused
         ctx = context or self._tool_context
         return await self._tool_registry.execute(tool_name, tool_input, ctx)
 
@@ -1060,21 +833,13 @@ class ConversationManager:
         total_input = self.total_input_tokens + cache_read + cache_created
         total = total_input + self.total_output_tokens
 
-        input_cost = self.total_input_tokens * 0.003 / 1000
-        cache_read_cost = cache_read * 0.0003 / 1000
-        cache_write_cost = cache_created * 0.006 / 1000
-        output_cost = self.total_output_tokens * 0.015 / 1000
-        total_cost = input_cost + cache_read_cost + cache_write_cost + output_cost
-
-        cost_without_cache = (total_input * 0.003 + self.total_output_tokens * 0.015) / 1000
-        savings = cost_without_cache - total_cost
-
+        # No dollar figure: nothing shows this, and the price is per model.
         summary = (
             f"Tokens: {total:,} total ({total_input:,} in, {self.total_output_tokens:,} out) | "
-            f"API calls: {self.api_call_count} | Est. cost: ${total_cost:.3f}"
+            f"API calls: {self.api_call_count}"
         )
         if cache_read > 0:
-            summary += f" (cache saved ${savings:.3f})"
+            summary += f" | read from cache: {cache_read:,}"
         return summary
 
     # ===== API Retry Logic =====

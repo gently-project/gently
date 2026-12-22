@@ -17,7 +17,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import numpy as np
@@ -181,6 +181,7 @@ class MicroscopyAgent:
 
         # System prompt (rebuilt by PromptManager, stored here for save_session)
         self.system_prompt: str = ""
+        self._tools: list = []
 
         # Plan synthesis
         self.plan_synthesizer = PlanSynthesizer(
@@ -288,6 +289,9 @@ class MicroscopyAgent:
             claude_client=self.claude,
             model=self.model,
         )
+        # In plan and resolution mode the model is sent every tool and may run
+        # only that mode's.
+        self.conversation.tool_gate = lambda name: self.prompts.tool_refusal(self.mode, name)
 
         # Initialize or resume session
         if session_id:
@@ -441,7 +445,6 @@ class MicroscopyAgent:
         self.mode = "plan"
         import gently.harness.plan_mode.tools  # noqa: F401
 
-        self._update_system_prompt()
         emit(EventType.STATUS_CHANGED, {"field": "agent_mode", "value": "plan"}, source="agent")
         logger.info("Entered plan mode")
         return "Switched to plan mode. I'm now your experimental design collaborator."
@@ -460,7 +463,6 @@ class MicroscopyAgent:
         self.mode = "resolution"
         if self.prompts:
             self.prompts.invalidate_context_cache()
-        self._update_system_prompt()
         emit(
             EventType.STATUS_CHANGED,
             {"field": "agent_mode", "value": "resolution"},
@@ -483,7 +485,6 @@ class MicroscopyAgent:
         self.mode = "run"
         if self.prompts:
             self.prompts.invalidate_context_cache()
-        self._update_system_prompt()
         emit(
             EventType.STATUS_CHANGED,
             {"field": "agent_mode", "value": "run"},
@@ -546,16 +547,28 @@ class MicroscopyAgent:
 
             self.prompts.invalidate_context_cache()
 
-        self._update_system_prompt()
         emit(EventType.STATUS_CHANGED, {"field": "agent_mode", "value": "run"}, source="agent")
         logger.info("Exited plan mode")
         return result
 
     # ===== Prompt & System Prompt =====
 
-    def _update_system_prompt(self, context_summary: str | None = None):
-        """Rebuild system prompt via PromptManager."""
-        self.system_prompt = self.prompts.update_system_prompt(
+    def _update_system_prompt(self):
+        """Build the system prompt and the tool list, once per conversation.
+
+        After a turn has been sent they are left as they are: the prompt cache
+        is keyed on them, and the current models reject a thinking block sent
+        back after either was edited. The mode and the experiment's state go
+        in the conversation instead (``_state_notes``).
+        """
+        if self.system_prompt and self.conversation.conversation_history:
+            return
+        self.system_prompt = self.prompts.update_system_prompt(self.client)
+        self._tools = self.prompts.get_tools()
+
+    def _state_notes(self, context_summary: str | None = None) -> dict[str, str]:
+        """The mode and the live state, for the turn that is starting."""
+        return self.prompts.state_notes(
             self.experiment,
             self.client,
             self.mode,
@@ -567,9 +580,9 @@ class MicroscopyAgent:
         """Delegation shim for agent bridge access."""
         return self.prompts.get_active_plan_summary()
 
-    def _get_tools_for_mode(self) -> list:
-        """Get tools for current mode."""
-        return self.prompts.get_tools_for_mode(self.mode, self._has_microscope())
+    def _get_tools(self) -> list:
+        """The tool list of this conversation (see ``_update_system_prompt``)."""
+        return self._tools
 
     def _get_cached_system_prompt(self):
         """Get cached system prompt."""
@@ -1230,48 +1243,6 @@ class MicroscopyAgent:
 
     # ===== Public Message API =====
 
-    async def handle_message(self, user_message: str) -> str:
-        """
-        Main entry point for user interaction.
-
-        Parameters
-        ----------
-        user_message : str
-            Message from user
-
-        Returns
-        -------
-        str
-            Response from agent
-        """
-        if quick_response := self.conversation.try_quick_response(
-            user_message,
-            self.experiment,
-            self.mode,
-            self.enter_plan_mode,
-            self.exit_plan_mode,
-        ):
-            return quick_response
-
-        if not self.api_enabled:
-            return _NO_API_NOTICE
-
-        # Update system prompt with current state and context awareness
-        context_summary = await self.prompts.get_cached_context_summary(
-            self.experiment, self.timelapse_orchestrator, self.timeline_manager
-        )
-        self._update_system_prompt(context_summary)
-
-        # Add user message to history
-        self.conversation.conversation_history.append({"role": "user", "content": user_message})
-
-        tools = self._get_tools_for_mode()
-        cached_prompt = self._get_cached_system_prompt()
-
-        return await self.conversation.call_claude(
-            user_message, cached_prompt, tools, self.mode, self._auto_save
-        )
-
     async def handle_message_stream(self, user_message: str, autonomous: bool = False):
         """
         Handle message with streaming response.
@@ -1320,11 +1291,10 @@ class MicroscopyAgent:
             context_summary = await self.prompts.get_cached_context_summary(
                 self.experiment, self.timelapse_orchestrator, self.timeline_manager
             )
-            self._update_system_prompt(context_summary)
+            self._update_system_prompt()
+            self.conversation.begin_turn(user_message, self._state_notes(context_summary))
 
-            self.conversation.conversation_history.append({"role": "user", "content": user_message})
-
-            tools = self._get_tools_for_mode()
+            tools = self._get_tools()
             cached_prompt = self._get_cached_system_prompt()
 
             inner_gen = self.conversation.call_claude_stream(
@@ -1470,10 +1440,13 @@ class MicroscopyAgent:
         context_summary = await self.prompts.get_cached_context_summary(
             self.experiment, self.timelapse_orchestrator, self.timeline_manager
         )
-        self._update_system_prompt(context_summary)
-        tools = self._get_tools_for_mode()
-        cached_prompt = self._get_cached_system_prompt()
-        return await self.conversation.get_tool_call(user_message, cached_prompt, tools)
+        self._update_system_prompt()
+        return await self.conversation.get_tool_call(
+            user_message,
+            self._get_cached_system_prompt(),
+            self._get_tools(),
+            self._state_notes(context_summary),
+        )
 
     # === Experiment Management Methods ===
 
@@ -1492,8 +1465,6 @@ class MicroscopyAgent:
                 calibration=calibration,
                 uid=embryo_data.get("uid"),
             )
-
-        self._update_system_prompt()
 
     def import_embryos_from_session(
         self,
@@ -1645,7 +1616,6 @@ class MicroscopyAgent:
             except Exception as e:
                 errors.append(f"{embryo_id}: {str(e)}")
 
-        self._update_system_prompt()
         self._mark_significant_action("embryo_import")
 
         return {
@@ -1967,7 +1937,9 @@ Respond with ONLY: VALID or BLANK"""
             response = await asyncio.to_thread(
                 lambda: self.claude.messages.create(
                     model=settings.models.fast,
-                    max_tokens=10,
+                    # Room for the model's thinking, which counts toward the cap.
+                    max_tokens=1024,
+                    output_config={"effort": "low"},
                     messages=[
                         {
                             "role": "user",
@@ -1987,8 +1959,7 @@ Respond with ONLY: VALID or BLANK"""
                 )
             )
 
-            block = cast(anthropic.types.TextBlock, response.content[0])
-            result = block.text.strip().upper()
+            result = "".join(getattr(b, "text", "") for b in response.content).strip().upper()
             is_blank = "BLANK" in result
 
             if is_blank:
