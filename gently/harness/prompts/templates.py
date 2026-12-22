@@ -386,16 +386,19 @@ def build_perception_snapshot(perceiver, embryos) -> str:
     return "## Perception (live)\n\n" + "\n".join(lines)
 
 
-def build_system_prompt(
+def build_live_state(
     experiment_state: ExperimentState,
     connection_status: dict | None = None,
     context_summary: str | None = None,
     memory_awareness: str | None = None,
-    microscope=None,
     perceiver=None,
+    active_plan_summary: str | None = None,
 ) -> str:
-    """
-    Build complete system prompt for Claude
+    """Everything the model is told that changes while a conversation runs:
+    the hardware connection, what is remembered, the experiment, the live
+    perception, the session's context, the plan. It is sent as a message when
+    it changes, and is never part of the system prompt, which must stay the
+    same bytes for the whole conversation.
 
     Parameters
     ----------
@@ -405,11 +408,6 @@ def build_system_prompt(
         Connection status: {device_layer: bool, sam_detection: bool}
     context_summary : str, optional
         AI-generated summary of current session context (timelapse status, recent events)
-
-    Returns
-    -------
-    str
-        Complete system prompt
     """
     embryo_summary = (
         experiment_state.get_summary() if experiment_state.embryos else "No embryos loaded yet"
@@ -466,6 +464,28 @@ You cannot perform hardware operations. Inform users if they request hardware ac
         if snap:
             perception_section = f"\n{snap}\n"
 
+    plan_section = ""
+    if active_plan_summary:
+        plan_section = f"\n# Active Experimental Plan\n\n{active_plan_summary}\n"
+
+    return f"""{connection_section}
+{memory_section}
+# Current Experiment State
+
+{embryo_summary}
+{perception_section}{context_section}{plan_section}"""
+
+
+def build_system_prompt(microscope=None) -> str:
+    """
+    Build the system prompt for Claude: what stays true for a whole
+    conversation. What changes is ``build_live_state``.
+
+    Returns
+    -------
+    str
+        Complete system prompt
+    """
     # Pull organism-specific content from the active organism module
     organism = get_organism()
     organism_display = organism.ORGANISM_DISPLAY_NAME
@@ -492,8 +512,6 @@ Your role is to:
 4. Communicate clearly with researchers about observations and actions
 5. Adapt acquisition parameters dynamically based on what you observe
 
-{connection_section}
-{memory_section}
 {biology_knowledge}
 
 {hardware_description}
@@ -516,9 +534,11 @@ Your role is to:
 
 # Current Experiment State
 
-{embryo_summary}
-{perception_section}
-{context_section}
+The hardware connection, what is remembered from earlier sessions, the
+experiment's state and the live perception are reported in `system` messages
+during the conversation, each time they change. The newest report is the
+current one. The mode (run, plan or resolution) is set the same way.
+
 # Tool Use Guidelines
 
 Answer the user's request using relevant tools. Before calling a tool, do some analysis:

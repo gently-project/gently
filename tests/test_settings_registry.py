@@ -136,11 +136,35 @@ def test_a_restart_setting_reads_the_value_it_edits():
         assert value is not None, f"{s.key}: {s.source} is not in gently.settings"
 
 
-def test_no_secret_port_or_model_can_be_edited():
+def test_no_secret_or_port_can_be_edited():
     for s in registry.env_settings():
         name = registry.env_name(s)
-        for word in ("PORT", "HOST", "MODEL", "KEY", "TOKEN", "STORAGE", "PASSWORD"):
+        for word in ("PORT", "HOST", "KEY", "TOKEN", "STORAGE", "PASSWORD"):
             assert word not in name, f"{name} must not be editable from the browser"
+
+
+def test_every_model_can_be_set_and_suggests_the_known_ids():
+    models = {s.source: s for s in registry.env_settings() if s.source.startswith("models.")}
+    assert set(models) == {
+        f"models.{tier}" for tier in ("main", "perception", "fast", "medium", "refusal_fallback")
+    }
+    for s in models.values():
+        assert s.type == "text" and [v for v, _ in s.choices] == list(settings.models.KNOWN)
+        assert registry.env_name(s) == "GENTLY_" + s.source.replace("models.", "MODEL_").upper()
+
+
+def test_a_model_is_a_known_id_or_any_other_claude_id(client):
+    put = lambda v: client.put("/api/config/settings-overrides", json={"GENTLY_MODEL_MAIN": v})  # noqa: E731
+    for good in (*settings.models.KNOWN, "claude-opus-7", "claude-sonnet-4-5-20250929"):
+        assert put(good).status_code == 200, good
+    for bad in ("gpt-5", "claude opus", "Claude-Opus-5-6", "claude-", "claude-opus-5-6; rm -rf"):
+        r = put(bad)
+        assert r.status_code == 400 and "GENTLY_MODEL_MAIN" in r.json()["detail"], bad
+    by = {s["key"]: s for s in client.get("/api/settings/schema").json()["settings"]}
+    main = by["assistant.model.main"]
+    assert main["overridden"] is True and main["applies"] == "restart"
+    assert main["value"] == settings.models.main, "the running process is not changed"
+    assert {"value": "claude-opus-5-6", "label": "claude-opus-5-6"} in main["choices"]
 
 
 def test_recording_is_on_unless_switched_off():

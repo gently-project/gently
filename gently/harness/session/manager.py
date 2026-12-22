@@ -301,6 +301,12 @@ class SessionManager:
         via ``default=str`` (e.g. ``"TextBlock(text='...', type='text')"``).
         These are invalid for the Claude API. This method drops any
         message whose content blocks aren't valid dicts or strings.
+
+        It also drops every thinking block. One is bound to the system prompt
+        and the tool list it was written under, and the process that loads
+        this may build either differently (a new version, another rig), which
+        the current models answer with a 400. Dropping all of them is allowed;
+        dropping some is not.
         """
         clean = []
         for msg in messages:
@@ -314,7 +320,8 @@ class SessionManager:
                 valid_blocks: list[dict | str] = []
                 for block in content:
                     if isinstance(block, dict):
-                        valid_blocks.append(block)
+                        if block.get("type") not in ("thinking", "redacted_thinking"):
+                            valid_blocks.append(block)
                     elif isinstance(block, str):
                         if block.startswith(("TextBlock(", "ToolUseBlock(")):
                             continue
@@ -340,7 +347,10 @@ class SessionManager:
             if isinstance(block, str):
                 return block
             if hasattr(block, "model_dump"):
-                return block.model_dump()
+                # What the API sent and no more, as the SDK itself sends a block
+                # back: a block of a type this SDK does not know (a model
+                # ``fallback``) would otherwise gain null fields the API rejects.
+                return block.model_dump(exclude_unset=True)
             if hasattr(block, "to_dict"):
                 return block.to_dict()
             if hasattr(block, "type"):

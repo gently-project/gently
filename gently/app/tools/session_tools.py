@@ -78,7 +78,8 @@ SUGGESTIONS: [List specific parameter adjustments if any aspect is POOR]"""
     try:
         response = agent.claude.messages.create(
             model=agent.model,
-            max_tokens=800,
+            max_tokens=4000,
+            output_config={"effort": "medium"},
             messages=[
                 {
                     "role": "user",
@@ -97,7 +98,7 @@ SUGGESTIONS: [List specific parameter adjustments if any aspect is POOR]"""
             ],
         )
 
-        assessment = response.content[0].text
+        assessment = "".join(getattr(b, "text", "") for b in response.content)
 
         lines = [
             f"Image Quality Assessment for {source}:",

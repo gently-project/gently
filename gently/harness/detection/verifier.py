@@ -14,7 +14,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 
 import anthropic
 
@@ -27,8 +27,9 @@ from .detector import ConfidenceLevel, DetectionResult, Detector
 logger = logging.getLogger(__name__)
 
 
-# Each verification strategy is pinned to its tool via tool_choice, so the
-# verdict arrives as a validated dict on the tool_use block — no
+# Each verification strategy is given one tool and asked in its prompt to
+# record its verdict with it (a forced tool_choice is a 400 on the current Opus
+# and Sonnet models), so the verdict arrives as a dict on the tool_use block — no
 # startswith()-scraping of a "FIELD: VALUE" plain-text format, no silent
 # defaults from a missed line. Downstream vote-tally / consensus logic is
 # untouched: these helpers still produce the same strategy dataclasses.
@@ -682,9 +683,9 @@ Record your analysis with the record_hardware_context tool.
             response = await asyncio.to_thread(
                 self.claude.messages.create,  # type: ignore[arg-type]  # overloaded SDK create() not resolvable through asyncio.to_thread
                 model=self.ensemble_model,  # Use Haiku for speed
-                max_tokens=300,
+                max_tokens=2000,
+                output_config={"effort": "low"},
                 tools=[_HARDWARE_CONTEXT_TOOL],
-                tool_choice={"type": "tool", "name": _HARDWARE_CONTEXT_TOOL["name"]},
                 messages=[{"role": "user", "content": prompt}],
             )
 
@@ -851,9 +852,9 @@ Analyze the image(s) carefully and record your review with the record_adversaria
             response = await asyncio.to_thread(
                 self.claude.messages.create,  # type: ignore[arg-type]  # overloaded SDK create() not resolvable through asyncio.to_thread
                 model=self.model,
-                max_tokens=500,
+                max_tokens=2000,
+                output_config={"effort": "low"},
                 tools=[_ADVERSARIAL_TOOL],
-                tool_choice={"type": "tool", "name": _ADVERSARIAL_TOOL["name"]},
                 messages=[{"role": "user", "content": content}],
             )
 
@@ -930,9 +931,9 @@ Record your assessment with the record_independent_assessment tool.
             response = await asyncio.to_thread(
                 self.claude.messages.create,  # type: ignore[arg-type]  # overloaded SDK create() not resolvable through asyncio.to_thread
                 model=self.model,
-                max_tokens=400,
+                max_tokens=2000,
+                output_config={"effort": "low"},
                 tools=[_INDEPENDENT_TOOL],
-                tool_choice={"type": "tool", "name": _INDEPENDENT_TOOL["name"]},
                 messages=[{"role": "user", "content": content}],
             )
 
@@ -1034,9 +1035,9 @@ Record your comparison with the record_temporal_comparison tool.
             response = await asyncio.to_thread(
                 self.claude.messages.create,  # type: ignore[arg-type]  # overloaded SDK create() not resolvable through asyncio.to_thread
                 model=self.model,
-                max_tokens=400,
+                max_tokens=2000,
+                output_config={"effort": "low"},
                 tools=[_TEMPORAL_TOOL],
-                tool_choice={"type": "tool", "name": _TEMPORAL_TOOL["name"]},
                 messages=[{"role": "user", "content": content}],
             )
 
@@ -1121,10 +1122,11 @@ Respond with ONLY: YES or NO"""
                     response = await asyncio.to_thread(
                         self.claude.messages.create,  # type: ignore[arg-type]  # overloaded SDK create() not resolvable through asyncio.to_thread
                         model=self.ensemble_model,
-                        max_tokens=10,  # Very short response expected
+                        max_tokens=1024,  # a one-word answer, and the thinking before it
+                        output_config={"effort": "low"},
                         messages=[{"role": "user", "content": content}],
                     )
-                    return cast(Any, response.content[0]).text.strip().upper()
+                    return "".join(getattr(b, "text", "") for b in response.content).strip().upper()
                 except Exception as e:
                     logger.debug(f"Ensemble vote failed: {e}")
                     return "ERROR"
