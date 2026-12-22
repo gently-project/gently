@@ -709,7 +709,10 @@ def main(argv: list[str] | None = None) -> int:
     print("\n" + summary(report))
     print(f"report: {out / 'results.json'}")
     surprises = [r["name"] for r in report["scenarios"] if not r["passed"] and not r["defect"]]
-    return 1 if surprises else 0
+    # Not a return: a turn that ran out of time leaves its thread inside the
+    # model's stream, and the interpreter would wait at exit for it to come back.
+    sys.stdout.flush()
+    os._exit(1 if surprises else 0)
 
 
 if __name__ == "__main__":
