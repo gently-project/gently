@@ -61,13 +61,17 @@ def _read_git() -> tuple[str, str | None, str | None]:
     # development as a remote has it (`origin` in a direct clone, `upstream` in
     # a fork-based one), not the local branch, which can hold unmerged commits.
     refs = git("for-each-ref", "--format=%(refname)", "refs/remotes/*/development") or ""
-    base, merged = head, False
+    base, merged = "", False
     for ref in refs.split():
         chain = (git("rev-list", "--first-parent", ref) or "").split()
         if head in chain:
-            merged = True
+            base, merged = head, True
             break
-        base = git("merge-base", head, ref) or base
+        # With two remotes, one of them stale, count on the one further along.
+        fork = git("merge-base", head, ref)
+        if fork and (not base or git("merge-base", "--is-ancestor", base, fork) is not None):
+            base = fork
+    base = base or head
     # The merge that last changed the `__version__` line is build 0 of this
     # version; with none in the history, the count is from the beginning.
     bump = git(
