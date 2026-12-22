@@ -13,6 +13,7 @@ from gently.harness.tools.registry import ToolCategory, ToolExample, tool
     description="Set the LED illumination state",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
 )
 async def set_led(state: str, context: dict) -> str:
     """Set LED state"""
@@ -36,6 +37,7 @@ Does not open or close the LED: set while Closed, the value is held and used the
 time the LED opens. To turn the LED off use set_led with 'Closed', not a low intensity.""",
     category=ToolCategory.HARDWARE,
     requires_microscope=True,
+    takes_instrument=True,
     examples=[
         ToolExample("Dim the LED to 20 percent", {"pct": 20}),
         ToolExample("LED at full brightness", {"pct": 100}),
