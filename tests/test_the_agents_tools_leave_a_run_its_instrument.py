@@ -5,9 +5,10 @@ a calibration outright. The agent's tools reached the same hardware with no
 question at all: `move_stage` in the middle of a run's volume moved the stage.
 
 The refusal is on the registry, keyed on what a tool declares
-(`takes_instrument`), so it holds for whoever calls the tool. Tools that only
-read, and the run's own (pause, status), go on working; a paused run is held
-on purpose and refuses nothing.
+(`takes_instrument`), and it is for the agent: the operator may take the
+instrument after the page's question, so a route calling a tool for them says
+by="operator" and goes through. Tools that only read, and the run's own
+(pause, status), go on working; a paused run refuses nothing.
 """
 
 from __future__ import annotations
@@ -93,6 +94,13 @@ def test_a_tool_that_moves_the_stage_is_refused_while_a_run_is_going(rig_and_age
             assert refused.startswith("Refused: a run is going"), refused
             assert "pause_timelapse" in refused and "move_stage" in refused
             assert not _moves_to(rig, 1234.0, 5678.0)
+
+            # The operator, who has said yes to the page's question, is not
+            # refused: a route that runs a tool for them says who is asking.
+            ctx = {"agent": agent, "client": rig, "by": "operator"}
+            by_hand = await get_tool_registry().execute("move_stage", {"x": 7.0, "y": 8.0}, ctx)
+            assert by_hand.startswith("Moved to"), by_hand
+            assert _moves_to(rig, 7.0, 8.0)
 
             # Reading, and the run's own tools, go on working.
             assert "X=10.0" in await _call(agent, rig, "get_stage_position")

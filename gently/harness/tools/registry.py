@@ -512,9 +512,11 @@ class ToolRegistry:
             if client is None:
                 return "Error: Not connected to microscope server. Start the server and reconnect."
 
-        # One door: the page's routes refuse these while a run is going, and a
-        # tool reaches the same hardware, whoever calls it.
-        if tool.takes_instrument and run_gate.run_is_going(_agent):
+        # While a run is going the instrument is its own. The operator may take
+        # it (the page asks first, and a route says by="operator"); the agent
+        # may not.
+        by_operator = isinstance(exec_context, dict) and exec_context.get("by") == "operator"
+        if tool.takes_instrument and not by_operator and run_gate.run_is_going(_agent):
             logger.info("Refused '%s': a run is going", tool_name)
             return run_gate.refusal(tool_name)
 

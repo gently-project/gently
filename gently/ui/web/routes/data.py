@@ -2595,7 +2595,6 @@ def create_router(server) -> APIRouter:
         from gently.harness.tools.registry import get_tool_registry
 
         agent = _require_agent_with_experiment()
-        _no_run_is_going(agent, "borrow a calibration")
         if embryo_id not in agent.experiment.embryos:
             raise HTTPException(status_code=404, detail=f"unknown embryo {embryo_id}")
 
@@ -2632,7 +2631,9 @@ def create_router(server) -> APIRouter:
                         "target_embryo_ids": [embryo_id],
                         "overwrite_existing": True,
                     },
-                    {"agent": agent, "client": client},
+                    # The operator said yes to the page's question; the run's
+                    # refusal is for the agent.
+                    {"agent": agent, "client": client, "by": "operator"},
                 ),
                 embryo_id,
             )
@@ -3357,7 +3358,6 @@ def create_router(server) -> APIRouter:
         if eid:
             _require_calibrated([str(eid)], payload)
             agent = _require_agent_with_experiment()
-            _no_run_is_going(agent, "take a volume")
             client = _resolve_client()
             if client is None or not getattr(client, "is_connected", True):
                 raise HTTPException(status_code=503, detail="Microscope not connected")
@@ -3366,18 +3366,16 @@ def create_router(server) -> APIRouter:
             import gently.app.tools.acquisition_tools  # noqa: F401
             from gently.harness.tools.registry import get_tool_registry
 
-            # Through the registry, as the agent's own call goes: the door
-            # the run's refusal is on.
+            tool = get_tool_registry().get("acquire_volume")
+            if tool is None:
+                raise HTTPException(status_code=500, detail="acquire_volume tool not registered")
             try:
-                said = await get_tool_registry().execute(
-                    "acquire_volume",
-                    {
-                        "embryo_id": str(eid),
-                        "num_slices": int(payload.get("num_slices", 50)),
-                        "exposure_ms": float(payload.get("exposure_ms", 10.0)),
-                        "allow_uncalibrated": bool(payload.get("allow_uncalibrated")),
-                    },
-                    {"agent": agent, "client": client},
+                said = await tool.handler(
+                    embryo_id=str(eid),
+                    num_slices=int(payload.get("num_slices", 50)),
+                    exposure_ms=float(payload.get("exposure_ms", 10.0)),
+                    allow_uncalibrated=bool(payload.get("allow_uncalibrated")),
+                    context={"agent": agent, "client": client},
                 )
             except Exception as exc:
                 logger.exception("Volume acquisition failed")

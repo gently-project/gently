@@ -1,10 +1,11 @@
 """Is a run going? If it is, the stage, the lasers and the cameras are its.
 
-One predicate, used by the Devices routes and by the tool registry, so the
-answer cannot differ between the surface an operator drives and the tool an
-agent calls. The routes had it (calibrating and aligning are refused with a
-409); the agent's tools did not, so the agent could move the stage in the
-middle of a run's volume.
+One predicate, read by the Devices routes and by the tool registry. The
+policy differs by who is asking, on purpose: the operator may take the
+instrument from a run once the page has asked (operate.js, mayTakeFromRun),
+and the routes refuse only what they always did (calibrating, aligning). The
+agent may not: its tools had no check at all, so it could move the stage in
+the middle of a run's volume. It is refused and told to pause or wait.
 
 A paused run is held on purpose and refuses nothing, as on the page.
 """
