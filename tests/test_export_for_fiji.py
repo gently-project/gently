@@ -207,6 +207,7 @@ class TestTheRecord:
             "lit_up",
             "run",
         )
+        assert read["status"] == "ok"
         calls = _rows(out / "stage_calls.csv")
         assert [(c["label"], c["timepoint"], c["stage"]) for c in calls][:3] == [
             ("A_embryo_1", "1", "bean"),

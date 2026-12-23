@@ -147,6 +147,9 @@ class EmbryoState:
     # {question: {answer, timepoint, stable_for}}. stable_for counts the
     # readings in a row that gave that answer.
     answers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # "budget" while the run's budget for custom questions is spent and this
+    # embryo's are not being asked. Set by the orchestrator.
+    questions_paused: str | None = None
     # Free-form biological sample descriptor (orthogonal to role). Examples:
     # "pan-nuclear GFP", "H2B-mCherry", "wild-type". None = unspecified.
     strain: str | None = None
@@ -792,7 +795,8 @@ class EmbryoState:
             held = self.answers.get(q.name)
             cadence = f" every {q.every}" if q.every > 1 else ""
             last = f"={held['answer']} x{held.get('stable_for', 1)}" if held else ""
-            watched.append(f"{q.name}{cadence}{last}")
+            paused = " (paused: budget spent)" if q.custom and self.questions_paused else ""
+            watched.append(f"{q.name}{cadence}{last}{paused}")
         status_parts.append("watching " + (", ".join(watched) if watched else "nothing"))
 
         # Cadence phase (async timelapse)
@@ -908,7 +912,10 @@ class EmbryoState:
             "user_label": self.user_label,
             "role": self.role,
             "profile": dict(self.profile),
-            "questions": [q.public() for q in profile_of(self).questions],
+            "questions": [
+                {**q.public(), "paused": self.questions_paused if q.custom else None}
+                for q in profile_of(self).questions
+            ],
             "answers": {k: dict(v) for k, v in self.answers.items()},
             "stage_position": self.stage_position,
             "position_coarse": self.position_coarse,

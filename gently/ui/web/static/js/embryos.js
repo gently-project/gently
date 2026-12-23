@@ -1681,7 +1681,8 @@ const EmbryosManager = {
         // session's card.
         if (data.by && data.by !== 'run') return;
         // The run's latest answer to each standing question, for the tile.
-        if (data.question && data.answer != null) {
+        // (A reading that came back after a newer one is not the latest.)
+        if (data.question && data.answer != null && !data.late) {
             (embryo.answers ||= {})[data.question] = { answer: data.answer, timepoint: data.timepoint, stable_for: data.stable_for };
         }
         // The reasoning list pairs one reading with the frame it was read
@@ -1709,7 +1710,7 @@ const EmbryosManager = {
         // The current stage is the stage question's answer. A reporter's word
         // is not a stage: it is in `answers`.
         const question = data.question || (detectorName === 'perception' ? 'stage' : null);
-        if (stage && question === 'stage') embryo.current_stage = stage;
+        if (stage && question === 'stage' && !data.late) embryo.current_stage = stage;
 
         // Store detection reasoning for the panel.
         //

@@ -510,6 +510,30 @@ def add_stop_condition(embryo_id: str, condition: str, context: dict | None = No
         available = list(orchestrator._embryo_states.keys())
         return f"Embryo '{embryo_id}' not found in timelapse. Available: {available}"
 
+    # An ending on an answer needs a question the embryo is actually asked,
+    # and an answer that question can give: a typo would wait for ever.
+    from gently.app.orchestration.timelapse_models import StopConditionType
+
+    carried = {q.name: q for q in profile_of(embryo_state).questions}
+    for cond in new_condition.all_conditions():
+        if cond.condition_type is not StopConditionType.ANSWER:
+            continue
+        asked = carried.get(str(cond.value))
+        if asked is None:
+            return (
+                f"Invalid stop condition: {embryo_id} has no standing question "
+                f"'{cond.value}'; it has {sorted(carried)}. Add it with watch_for first."
+            )
+        can_say = {c.lower() for c in asked.choices}
+        never = sorted(a for a in cond.target_stages or () if can_say and a not in can_say)
+        if never or (asked.custom and not asked.choices):
+            return f"Invalid stop condition: '{cond.value}' " + (
+                f"never answers {never}; its answers are {sorted(can_say)}."
+                if never
+                else "answers in free text, which a stop cannot wait on: give it a "
+                "fixed set of answers with watch_for."
+            )
+
     # Add the condition
     embryo_state.stop_condition.add_condition(new_condition)
 

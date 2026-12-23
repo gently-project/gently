@@ -463,10 +463,11 @@ class VisualizationServer(Service):
                 # A session from before readings kept a detector's answers
                 # here as pretend stages: each row is filed under the question
                 # it answered.
-                preds = [
-                    {**p, "question": questions.legacy_question(p.get("predicted_stage"))}
-                    for p in preds
-                ]
+                home = questions.legacy_question(
+                    (p.get("predicted_stage") for p in preds),
+                    emb.get("role") if isinstance(emb, dict) else getattr(emb, "role", None),
+                )
+                preds = [{**p, "question": home} for p in preds]
                 # The run's other readings are in investigations.jsonl. A
                 # detector's (the reporter's) has a row in the reasoning list
                 # with its frame, as a stage has; a custom question's is the

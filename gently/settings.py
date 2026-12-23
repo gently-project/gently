@@ -156,6 +156,12 @@ class ApiSettings:
 
     ncbi_tool: str = field(default_factory=lambda: _env("NCBI_TOOL", "gently"))
     ncbi_email: str = field(default_factory=lambda: _env("NCBI_EMAIL", "pskeshu@gmail.com"))
+    # What one run may spend, in US dollars, on standing questions someone
+    # wrote in words: each is a model call on every volume it is due on. When
+    # it is spent they stop being asked and the run says so. The stage and the
+    # built-in questions are not counted. GENTLY_QUESTION_BUDGET_USD changes
+    # the default; the agent changes a run's with watch_for(run_budget_usd=).
+    question_budget_usd: float = field(default_factory=lambda: _env("QUESTION_BUDGET_USD", 25.0))
 
 
 @dataclass(frozen=True)

@@ -85,12 +85,8 @@ class _Scripted:
 
     async def _create(self, **request):
         self.requests.append(request)
-        body = {
-            "answer": self.answers.pop(0),
-            "confidence": 0.8,
-            "reasoning": "r",
-            "evidence": ["e"],
-        }
+        answer = self.answers.pop(0)
+        body = {"answer": answer, "confidence": 0.8, "reasoning": "r", "evidence": ["e"]}
         usage = SimpleNamespace(
             input_tokens=1000,
             output_tokens=100,
@@ -98,7 +94,12 @@ class _Scripted:
             cache_creation_input_tokens=0,
         )
         return SimpleNamespace(
-            content=[SimpleNamespace(type="text", text=json.dumps(body))],
+            # None: the model says something that is no answer
+            content=[
+                SimpleNamespace(
+                    type="text", text="I would rather not." if answer is None else json.dumps(body)
+                )
+            ],
             stop_reason="end_turn",
             usage=usage,
         )
@@ -152,6 +153,12 @@ def _events(event_type):
 def _watch(experiment, store, words, **kw):
     return questions.set_standing(
         experiment, "embryo_1", by="agent", watch=words, store=store, session_id=SID, **kw
+    )
+
+
+def _drop(orch, store, name):
+    return questions.set_standing(
+        orch.experiment, "embryo_1", by="agent", drop=name, store=store, session_id=SID
     )
 
 
@@ -252,7 +259,8 @@ async def test_an_embryo_with_two_standing_questions_gets_both_answered(store, m
 
 async def test_every_three_answers_on_every_third_timepoint(store, monkeypatch):
     model = _Scripted("yes", "yes")
-    orch, embryo = _run(store, role="unassigned", model=model, monkeypatch=monkeypatch)
+    orch, embryo = _run(store, model=model, monkeypatch=monkeypatch)
+    _drop(orch, store, "stage")
     _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"], every=3)
 
     await _volumes(orch, embryo, store, 7)
@@ -262,7 +270,8 @@ async def test_every_three_answers_on_every_third_timepoint(store, monkeypatch):
 
 
 async def test_a_question_that_could_not_be_answered_is_recorded_as_failed(store, monkeypatch):
-    orch, embryo = _run(store, role="unassigned", model=_Scripted(), monkeypatch=monkeypatch)
+    orch, embryo = _run(store, model=_Scripted(), monkeypatch=monkeypatch)
+    _drop(orch, store, "stage")
     _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
     orch.add_interval_rule(
         IntervalRule(name="r", trigger_answer="yes", trigger_question="is_it_twitching")
@@ -353,7 +362,7 @@ async def test_a_watch_only_rule_changes_nothing_and_says_what_it_would_have_don
     assert onset["would_have"] == "changed the interval from 300.0 s to 60 s"
     assert ramp["would_have"] == "stepped 488 nm from 4% to 3%"
     # one-time bookkeeping is as for a rule that acts
-    assert "test_onset_speedup" in orch._applied_rules["embryo_1"]
+    assert "test_onset_speedup (watch only)" in orch._applied_rules["embryo_1"]
     lines = (tmp_path / "tl" / "timeline.jsonl").read_text()
     assert "changed the interval from 300.0 s to 60 s" in lines and '"watch_only": true' in lines
 
@@ -409,7 +418,7 @@ def test_a_profile_is_the_roles_preset_then_the_embryos_own():
     assert [q.name for q in profile_of({"role": "lineaging", "profile": None}).questions] == [
         "stage"
     ]
-    assert profile_of({"role": "gone"}).questions == ()
+    assert [q.name for q in profile_of({"role": "gone"}).questions] == ["stage"]
     assert [
         q.name
         for q in profile_of({"role": "lineaging", "profile": {"dropped": ["stage"]}}).questions
@@ -466,3 +475,181 @@ async def test_an_embryos_own_questions_survive_a_checkpoint_and_a_resume(store,
     assert (
         "watching reporter_signal=lit_up x2, is_it_twitching every 2=yes x1" in resumed.to_summary()
     )
+
+
+# --- what the review of this found ---------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["unassigned", "a_role_nobody_registered"])
+async def test_an_embryo_with_no_role_of_its_own_is_still_staged(store, role):
+    orch, embryo = _run(store, stager=_Stager("comma"))
+    embryo.role = role  # as a session resumed from an embryo.yaml of another build has it
+
+    await _volumes(orch, embryo, store, 1)
+
+    (prediction,) = store.get_predictions(SID, "embryo_1")
+    assert prediction["predicted_stage"] == "comma"
+    assert embryo.answers["stage"]["answer"] == "comma"
+
+
+async def test_a_watch_only_rule_does_not_stand_in_for_the_rule_it_shadows(store, monkeypatch):
+    orch, embryo = _run(
+        store, role="test", reporter=_Reporter(*["STRONG"] * 3), monkeypatch=monkeypatch
+    )
+    orch.add_test_onset_speedup(fast_interval=60, confirm_timepoints=0, watch_only=True)
+    orch.add_test_onset_speedup(fast_interval=60, confirm_timepoints=1)
+    fired, stop = _events(EventType.TRIGGER_FIRED)
+
+    await _volumes(orch, embryo, store, 1)
+    # the dry run has fired; the real one is still counting, on a count of its own
+    assert [f.get("watch_only", False) for f in fired] == [True]
+    assert embryo.interval_seconds == 300.0
+    await _volumes(orch, embryo, store, 1, start=2)
+    stop()
+
+    assert [f.get("watch_only", False) for f in fired] == [True, False]
+    assert embryo.interval_seconds == 60
+    assert orch._applied_rules["embryo_1"] == {
+        "test_onset_speedup",
+        "test_onset_speedup (watch only)",
+    }
+    # and both are remembered apart across a stop and a resume
+    orch.save_state()
+    again, _ = _run(store, role="test", monkeypatch=monkeypatch)
+    again.load_state()
+    assert again._applied_rules["embryo_1"] == orch._applied_rules["embryo_1"]
+    assert orch._rule_key(IntervalRule(name="x")) == "x", "a rule that acts keeps its old key"
+
+
+async def test_a_second_question_does_not_reset_the_rules_of_the_first(store, monkeypatch):
+    reporter = _Reporter("MEDIUM", "MEDIUM", "MEDIUM", "SATURATING", "SATURATING")
+    orch, embryo = _run(
+        store,
+        role="test",
+        stager=_Stager(*["comma"] * 5),
+        reporter=reporter,
+        monkeypatch=monkeypatch,
+    )
+    _watch(orch.experiment, store, "stage")
+    bursts: list[str] = []
+    monkeypatch.setattr(orch, "queue_burst", lambda eid, **_: bursts.append(eid) or "queued")
+    orch.add_test_burst_on_good_structure(confirm_timepoints=2)
+    orch.add_test_saturation_rampdown(confirm_timepoints=1)
+    embryo.laser_power_488_pct = 4.0
+
+    await _volumes(orch, embryo, store, 3)
+    assert bursts == ["embryo_1"], "three good readings running, a stage between each"
+    await _volumes(orch, embryo, store, 2, start=4)
+    assert embryo.laser_power_488_pct == 3.0
+
+
+async def test_a_custom_question_does_not_list_the_embryos_volumes(store, monkeypatch):
+    model = _Scripted("yes", "yes")
+    orch, embryo = _run(store, model=model, monkeypatch=monkeypatch)
+    _drop(orch, store, "stage")
+    _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+
+    def listed(*_a, **_k):
+        raise AssertionError("a volume's reading read the whole volumes folder")
+
+    monkeypatch.setattr(type(store), "list_volumes", listed)
+    await _volumes(orch, embryo, store, 2)
+
+    assert [r["status"] for r in store.get_investigations(SID, "embryo_1")] == ["ok", "ok"]
+
+
+async def test_a_reply_that_is_no_answer_is_a_failed_reading(store, monkeypatch):
+    orch, embryo = _run(store, model=_Scripted(None), monkeypatch=monkeypatch)
+    _drop(orch, store, "stage")
+    _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+    orch.add_interval_rule(
+        IntervalRule(name="r", trigger_answer="unknown", trigger_question="is_it_twitching")
+    )
+
+    await _volumes(orch, embryo, store, 1)
+
+    (record,) = store.get_investigations(SID, "embryo_1")
+    assert (record["status"], record["answer"]) == ("failed", None)
+    assert embryo.answers == {} and embryo.interval_seconds == 300.0
+
+
+async def test_a_run_with_the_api_off_asks_nothing(store, monkeypatch):
+    model = _Scripted()
+    orch, embryo = _run(store, stager=_Stager(), model=model, monkeypatch=monkeypatch)
+    _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+    orch.api_enabled = False
+
+    await _volumes(orch, embryo, store, 2)
+
+    assert model.requests == [] and embryo.answers == {}
+    assert store.get_predictions(SID, "embryo_1") == []
+    assert store.get_investigations(SID, "embryo_1") == []
+
+
+def test_the_agent_tells_the_run_whether_the_api_is_on():
+    import inspect
+
+    from gently.app import agent
+
+    assert "api_enabled=self.api_enabled" in inspect.getsource(agent)
+
+
+async def test_custom_questions_stop_when_the_runs_budget_is_spent(store, monkeypatch):
+    model = _Scripted("yes", "yes", "yes")
+    orch, embryo = _run(store, stager=_Stager(*["comma"] * 4), model=model, monkeypatch=monkeypatch)
+    _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+    orch.set_question_budget(0.001)
+    said, stop = _events(EventType.QUESTION_BUDGET_SPENT)
+
+    await _volumes(orch, embryo, store, 3)
+    stop()
+
+    # one reading was paid for; then the question is paused, and said to be, once
+    assert len(model.requests) == 1 and len(said) == 1
+    assert said[0]["budget_usd"] == 0.001 and "paused" in said[0]["message"]
+    asked = {q["name"]: q["paused"] for q in embryo.to_dict()["questions"]}
+    assert asked == {"stage": None, "is_it_twitching": "budget"}
+    # the stage is not paid for from it
+    assert len(store.get_predictions(SID, "embryo_1")) == 3
+
+    # the budget and what is spent of it outlive a stop
+    orch.save_state()
+    again, _ = _run(store, monkeypatch=monkeypatch)
+    again.load_state()
+    assert again._question_budget_usd == 0.001 and again._question_budget_spent()
+    # and the session's page says the question is paused, not just quiet
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gently.ui.web.routes import sessions
+
+    agent = SimpleNamespace(store=store, session_id=SID, experiment=orch.experiment)
+    app = FastAPI()
+    app.include_router(
+        sessions.create_router(
+            SimpleNamespace(
+                agent_bridge=SimpleNamespace(agent=agent), gently_store=store, context_store=None
+            )
+        )
+    )
+    (shown,) = TestClient(app).get(f"/api/sessions/{SID}").json()["embryos"]
+    assert {q["name"]: q["paused"] for q in shown["questions"]} == asked
+
+    # raising it starts the question again
+    orch.set_question_budget(5)
+    assert embryo.questions_paused is None
+    await _volumes(orch, embryo, store, 1, start=4)
+    assert len(model.requests) == 2
+
+
+async def test_a_reading_that_arrives_late_does_not_overwrite_a_newer_one(store):
+    orch, embryo = _run(store, stager=_Stager("comma", "bean"))
+    orch.add_interval_rule(IntervalRule(name="r", trigger_stage="bean", new_interval_seconds=60))
+
+    await _volumes(orch, embryo, store, 1, start=5)
+    await _volumes(orch, embryo, store, 1, start=3)
+
+    assert embryo.answers["stage"] == {"answer": "comma", "timepoint": 5, "stable_for": 1}
+    assert embryo.interval_seconds == 300.0
+    # it is still on the record
+    assert sorted(p["timepoint"] for p in store.get_predictions(SID, "embryo_1")) == [3, 5]

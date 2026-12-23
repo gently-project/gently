@@ -1056,9 +1056,11 @@ def create_router(server) -> APIRouter:
         standing = {q.name: q for q in profile_of(embryo).questions}
         readings: dict[str, list[dict]] = {name: [] for name in standing}
         words: dict[str, str] = {}
+        home = questions.legacy_question(
+            (p.get("predicted_stage") for p in preds), embryo.get("role")
+        )
         for p in preds:
-            name = questions.legacy_question(p.get("predicted_stage"))
-            readings.setdefault(name, []).append(
+            readings.setdefault(home, []).append(
                 {"timepoint": p.get("timepoint"), "answer": p.get("predicted_stage")}
             )
         for r in asked:
@@ -1083,6 +1085,10 @@ def create_router(server) -> APIRouter:
                     "standing": True,
                     # False for a question the embryo answered once and no longer carries.
                     "active": name in standing,
+                    # "budget" when the run's budget for custom questions is
+                    # spent and this one is not being asked (set by _add_dose,
+                    # which reads the checkpoint).
+                    "paused": None,
                     "stable_for": questions.stable_for(g["answer"] for g in got),
                     "readings": got,
                 }
@@ -1111,6 +1117,10 @@ def create_router(server) -> APIRouter:
                 except Exception:
                     budget = float(base)
             e["dose_budget_ms"] = budget
+            if (state.get("question_budget") or {}).get("spent"):
+                for q in e.get("questions") or []:
+                    if q.get("custom") and q.get("active"):
+                        q["paused"] = "budget"
 
     def _removed(store, sid: str) -> list[dict]:
         """The embryos set aside, with why: what you ask before resuming."""

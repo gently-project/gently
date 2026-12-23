@@ -415,7 +415,9 @@ def _power_then_text(r: dict) -> str:
     ceiling = r.get("ceiling_pct", 6.0)
     wavelength = r.get("wavelength", 488)
     bound = f"floor {floor}%" if arrow == "down" else f"ceiling {ceiling}%"
-    return f"{wavelength}nm {arrow} {step}%/step, {bound}"
+    return f"{wavelength}nm {arrow} {step}%/step, {bound}" + (
+        " (watch only: nothing changes)" if r.get("watch_only") else ""
+    )
 
 
 def _resolve_applies_to_roles(
@@ -665,7 +667,7 @@ def _replay_timeline(
     }
     # Track last trigger_fired per (embryo, rule) so we can cluster
     # consecutive fires into one event with a count.
-    last_trigger: dict[tuple[str, str], dict] = {}
+    last_trigger: dict[tuple, dict] = {}
 
     # Collect events from all sources, filtering global file by session_id.
     events: list[tuple[datetime, dict]] = []
@@ -751,13 +753,21 @@ def _replay_timeline(
             if not rule_name or rule_name not in trigger_ids:
                 continue
             emb = by_id[embryo_id]
-            key = (embryo_id, rule_name)
+            # A watch-only firing changed nothing: it is drawn as its own mark.
+            watch_only = bool(data.get("watch_only"))
+            key = (embryo_id, rule_name, watch_only)
             prev = last_trigger.get(key)
             if prev is not None and at_s - prev["at"] <= _TRIGGER_CLUSTER_GAP_S:
                 prev["count"] = prev.get("count", 1) + 1
                 prev["at"] = at_s  # extend cluster to last fire
             else:
-                rec = {"trigger_id": rule_name, "at": at_s, "count": 1}
+                rec = {
+                    "trigger_id": rule_name,
+                    "at": at_s,
+                    "count": 1,
+                    "watch_only": watch_only,
+                    "would_have": data.get("would_have"),
+                }
                 emb["trigger_events"].append(rec)
                 last_trigger[key] = rec
 

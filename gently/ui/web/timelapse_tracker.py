@@ -161,7 +161,9 @@ class TimelapseStateTracker:
             # the operator) is not the embryo's current state: it is on the
             # session's card.
             by_run = data.get("by", "run") == "run"
-            if eid in self.embryos and by_run and data.get("question") and "answer" in data:
+            # A reading that came back after a newer one is not the latest.
+            fresh = by_run and not data.get("late") and data.get("answer") is not None
+            if eid in self.embryos and fresh and data.get("question"):
                 self.embryos[eid].setdefault("answers", {})[data["question"]] = {
                     "answer": data["answer"],
                     "timepoint": data.get("timepoint"),
@@ -216,11 +218,15 @@ class TimelapseStateTracker:
                     self.detection_reasoning[eid] = []
                 self.detection_reasoning[eid].append(detection)
 
-                # The embryo's current stage is the stage question's answer;
-                # a reporter's word is in `answers`.
-                is_stage = data.get("question", "stage") == "stage"
-                if is_stage and data.get("stage") and eid in self.embryos:
-                    self.embryos[eid]["current_stage"] = data.get("stage")
+                # current_stage is the stage question's answer and nothing
+                # else: another question's word (a reporter's "lit_up") is in
+                # `answers`, by question. A late reading is not the latest.
+                if eid in self.embryos and not data.get("late"):
+                    question = data.get("question") or (
+                        "stage" if data.get("detector_name") == "perception" else None
+                    )
+                    if question == "stage" and data.get("stage"):
+                        self.embryos[eid]["current_stage"] = data.get("stage")
 
         elif event_type == "EMBRYO_DETECTED":
             # An embryo was marked / registered (typically from the map
