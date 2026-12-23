@@ -106,6 +106,8 @@ def page(tmp_path_factory):
                 **os.environ,
                 "GENTLY_STORAGE_PATH": str(root),
                 "GENTLY_VIZ_PORT": str(port),
+                # Never a device layer that happens to be up on the default port.
+                "GENTLY_DEVICE_PORT": str(port + 1 if port < 65535 else port - 1),
                 "ANTHROPIC_API_KEY": "",
                 "GENTLY_NO_AUTH": "1",
             },
@@ -159,6 +161,9 @@ def test_the_card_shows_each_answer_and_opens_to_what_it_rests_on(page):
         "drifted out",
     ]
     assert cards.nth(1).locator(".asked").count() == 0
+    # What the model said of its own confidence is on disk and not on the page.
+    assert "%" not in asked.locator("> summary").nth(1).inner_text()
+    assert "%" not in cards.nth(0).inner_text()
 
     blank = asked.nth(1)
     assert not blank.locator(".asked-body").is_visible()
