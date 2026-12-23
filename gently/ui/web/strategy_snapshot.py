@@ -385,14 +385,16 @@ def _humanize_rule_name(name: str) -> str:
 def _interval_when_text(r: dict) -> str:
     parts = []
     if r.get("trigger_stage"):
-        parts.append(f"stage = {r['trigger_stage']}")
+        parts.append(f"{r.get('trigger_question') or 'stage'} = {r['trigger_stage']}")
     if r.get("trigger_detector"):
         parts.append(f"detector = {r['trigger_detector']}")
     return " AND ".join(parts) or "(no predicate)"
 
 
 def _interval_then_text(r: dict) -> str:
-    return f"interval -> {r.get('new_interval_seconds', '?')}s"
+    return f"interval -> {r.get('new_interval_seconds', '?')}s" + (
+        " (watch only: nothing changes)" if r.get("watch_only") else ""
+    )
 
 
 def _power_when_text(r: dict) -> str:
@@ -400,7 +402,7 @@ def _power_when_text(r: dict) -> str:
     if r.get("trigger_intensity_levels"):
         parts.append("intensity = " + "/".join(r["trigger_intensity_levels"]))
     if r.get("trigger_stage"):
-        parts.append(f"stage = {r['trigger_stage']}")
+        parts.append(f"{r.get('trigger_question') or 'stage'} = {r['trigger_stage']}")
     if r.get("trigger_detector"):
         parts.append(f"detector = {r['trigger_detector']}")
     return " AND ".join(parts) or "(no predicate)"
@@ -413,7 +415,9 @@ def _power_then_text(r: dict) -> str:
     ceiling = r.get("ceiling_pct", 6.0)
     wavelength = r.get("wavelength", 488)
     bound = f"floor {floor}%" if arrow == "down" else f"ceiling {ceiling}%"
-    return f"{wavelength}nm {arrow} {step}%/step, {bound}"
+    return f"{wavelength}nm {arrow} {step}%/step, {bound}" + (
+        " (watch only: nothing changes)" if r.get("watch_only") else ""
+    )
 
 
 def _resolve_applies_to_roles(
@@ -499,10 +503,8 @@ def _build_embryos_static(
     Dynamic fields (phases, trigger_events, power_history_488) are seeded
     with their initial values here and filled in by ``_replay_timeline``.
     """
-    try:
-        from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-    except Exception:
-        ROLE_REGISTRY = {}
+    from gently.harness.roles import REGISTRY as ROLE_REGISTRY
+    from gently.harness.roles import profile_of
 
     out: list[dict] = []
     # Sort embryo ids so the snapshot is deterministic.
@@ -512,7 +514,8 @@ def _build_embryos_static(
         role_def = ROLE_REGISTRY.get(role)
         color = role_def.ui_color if role_def else "#888"
         icon = _ROLE_ICONS.get(role_def.ui_icon if role_def else "circle", "●")
-        mult = role_def.photodose_budget_multiplier if role_def else 1.0
+        # The checkpoint carries a copy of the embryo's own profile.
+        mult = profile_of({"role": role, "profile": ed.get("profile")}).photodose_budget_multiplier
         dose_budget_ms = (
             float(dose_budget_base_ms) * float(mult) if dose_budget_base_ms is not None else 0.0
         )
@@ -664,7 +667,7 @@ def _replay_timeline(
     }
     # Track last trigger_fired per (embryo, rule) so we can cluster
     # consecutive fires into one event with a count.
-    last_trigger: dict[tuple[str, str], dict] = {}
+    last_trigger: dict[tuple, dict] = {}
 
     # Collect events from all sources, filtering global file by session_id.
     events: list[tuple[datetime, dict]] = []
@@ -750,13 +753,21 @@ def _replay_timeline(
             if not rule_name or rule_name not in trigger_ids:
                 continue
             emb = by_id[embryo_id]
-            key = (embryo_id, rule_name)
+            # A watch-only firing changed nothing: it is drawn as its own mark.
+            watch_only = bool(data.get("watch_only"))
+            key = (embryo_id, rule_name, watch_only)
             prev = last_trigger.get(key)
             if prev is not None and at_s - prev["at"] <= _TRIGGER_CLUSTER_GAP_S:
                 prev["count"] = prev.get("count", 1) + 1
                 prev["at"] = at_s  # extend cluster to last fire
             else:
-                rec = {"trigger_id": rule_name, "at": at_s, "count": 1}
+                rec = {
+                    "trigger_id": rule_name,
+                    "at": at_s,
+                    "count": 1,
+                    "watch_only": watch_only,
+                    "would_have": data.get("would_have"),
+                }
                 emb["trigger_events"].append(rec)
                 last_trigger[key] = rec
 

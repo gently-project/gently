@@ -52,7 +52,12 @@ class EventType(Enum):
     # Analysis events
     ANALYSIS_STARTED = auto()
     ANALYSIS_COMPLETED = auto()
-    DETECTOR_EVALUATED = auto()  # Emitted for every detector run (all evaluations)
+    # Emitted for every reading perception gives of a standing question:
+    # {embryo_id, timepoint, detector_name, question, answer, by, stable_for,
+    #  custom, reasoning, ...}. `stage` is on a stage reading, and (for now,
+    # for the live tiles) on a detector question's; never on a custom one's.
+    # stable_for = readings in a row with this answer. No confidence.
+    DETECTOR_EVALUATED = auto()
     DETECTION_TRIGGERED = auto()  # Emitted only when detected=True (positive detection)
     HATCHING_DETECTED = auto()
 
@@ -153,7 +158,9 @@ class EventType(Enum):
     # strategy / experiment view can replay rule firings independently of
     # whatever side-effect they had on cadence or laser power.
     # {embryo_id, rule_name, rule_kind ("interval"|"power"), trigger_detector,
-    #  trigger_stage, trigger_intensity_level, applied: {...}}
+    #  trigger_stage, trigger_question, trigger_answer, trigger_intensity_level,
+    #  watch_only, would_have, applied: {...}}. A watch-only rule's firing
+    # changed nothing: would_have says what it would have done.
     TRIGGER_FIRED = auto()
 
     # Per-detector findings stream (Phase 2 / 10)
@@ -175,6 +182,10 @@ class EventType(Enum):
     ML_TRAINING_FAILED = auto()
     ML_EVALUATION_COMPLETED = auto()
     ML_SUBAGENT_STATUS = auto()  # subagent thinking/planning updates
+
+    # The run's budget for custom standing questions is spent and they have
+    # stopped being asked. Once per run. {spent_usd, budget_usd, message}
+    QUESTION_BUDGET_SPENT = auto()
 
 
 # High-volume telemetry events that skip the bounded history deque. These

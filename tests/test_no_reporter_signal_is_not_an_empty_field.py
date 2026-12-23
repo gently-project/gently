@@ -11,36 +11,41 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from gently.app.orchestration.timelapse import reporter_pseudo_stage
+from gently.organisms.celegans.questions import reporter_answer
 
 ORCH = (
     Path(__file__).resolve().parents[1] / "gently" / "app" / "orchestration" / "timelapse.py"
 ).read_text(encoding="utf-8")
 
 
+def _answer(level, hatched):
+    return reporter_answer({"intensity_level": level, "has_hatched": hatched})
+
+
 def test_a_dark_reporter_is_no_signal_never_no_object():
-    assert reporter_pseudo_stage("NONE", False) == "no_signal"
+    assert _answer("NONE", False) == "no_signal"
     for level in ("NONE", "WEAK", "MEDIUM", "STRONG", "SATURATING", "UNCERTAIN", None, "odd"):
-        assert reporter_pseudo_stage(level, False) != "no_object", level
+        assert _answer(level, False) != "no_object", level
 
 
 def test_the_other_readings_keep_their_words():
-    assert reporter_pseudo_stage("SATURATING", False) == "lit_up_saturating"
-    assert reporter_pseudo_stage("MEDIUM", False) == "lit_up"
-    assert reporter_pseudo_stage("STRONG", False) == "lit_up"
-    assert reporter_pseudo_stage("WEAK", False) == "weak_signal"
-    assert reporter_pseudo_stage("UNCERTAIN", False) == "uncertain"
-    assert reporter_pseudo_stage("NONE", True) == "hatched"
-    assert reporter_pseudo_stage(None, False) == "unknown"
+    assert _answer("SATURATING", False) == "lit_up_saturating"
+    assert _answer("MEDIUM", False) == "lit_up"
+    assert _answer("STRONG", False) == "lit_up"
+    assert _answer("WEAK", False) == "weak_signal"
+    assert _answer("UNCERTAIN", False) == "uncertain"
+    assert _answer("NONE", True) == "hatched"
+    assert _answer(None, False) == "unknown"
 
 
-def test_the_reporter_path_does_not_touch_the_empty_field_counter():
-    """Only the perception path, which can actually see an empty field, counts."""
-    start = ORCH.index("pseudo_stage = reporter_pseudo_stage(")
-    end = ORCH.index("def ", start)
-    assert "consecutive_no_object" not in ORCH[start:end]
-    # The counter is still driven by perception's own empty-field call.
+def test_only_the_stage_question_counts_empty_fields():
+    """The counter lives in one function, and only a stage reading reaches it."""
+    assert ORCH.count("consecutive_no_object += 1") == 1
+    start = ORCH.index("def _count_empty_fields(")
+    assert "consecutive_no_object += 1" in ORCH[start : ORCH.index("    def ", start + 10)]
     assert re.search(
-        r'if result\.stage == "no_object":\s*\n\s*embryo_state\.consecutive_no_object \+= 1',
+        r"if is_stage:\n(?:.*\n)*?\s*self\._count_empty_fields\(embryo_state, answer, timepoint\)"
+        r"\n\s*elif question\.detector:",
         ORCH,
     )
+    assert ORCH.count("self._count_empty_fields(") == 1

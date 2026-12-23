@@ -1,7 +1,7 @@
 """A question about an embryo's images, put to perception.
 
-The run reads every volume for one thing, the stage. This is the other way in:
-the agent (or anything else holding it) asks a question in words, and
+The run answers each embryo's standing questions on every volume. This is the
+other way in: the agent (or anything else holding it) asks a question in words, and
 perception investigates the stored volumes with its image-analysis tools
 (contrast, objects of embryo size, tracking across timepoints, the z-profile)
 until it can answer with evidence. `gently_perception.AgenticPerceiver` does
@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
 from typing import Any
 
+from gently.harness import questions
 from gently.harness.tools.helpers import require_agent
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
 from gently.settings import settings
@@ -27,34 +27,48 @@ logger = logging.getLogger(__name__)
 HISTORY = 6
 
 
-def _investigator(agent: Any) -> Any:
-    """The agent's investigating perceiver, made when first asked for."""
-    held = getattr(agent, "_investigator", None)
+def _investigator(holder: Any) -> Any:
+    """The agent's investigating perceiver, made when first asked for. (A run's
+    standing questions go through its own task runner, not this.)"""
+    held = getattr(holder, "_investigator", None)
     if held is None:
         import anthropic
         from gently_perception import AgenticPerceiver
 
+        claude = holder.claude
         held = AgenticPerceiver(
             model=settings.models.perception,
             max_looks=6,
-            client=anthropic.AsyncAnthropic(api_key=agent.claude.api_key),
-            references=getattr(getattr(agent, "perceiver", None), "references", None),
+            client=anthropic.AsyncAnthropic(api_key=claude.api_key),
+            references=getattr(getattr(holder, "perceiver", None), "references", None),
         )
-        agent._investigator = held
+        holder._investigator = held
     return held
 
 
-async def investigate_embryo(
-    agent: Any, embryo_id: str, question: str | None, timepoint: int | None = None
-) -> Any:
-    """Put `question` to perception about one embryo's stored volumes; with no
-    question, ask why the frame is blank. Returns the `Investigation`, and
-    appends it to the embryo's investigations.jsonl.
+async def investigate(
+    perception: Any,
+    store: Any,
+    session_id: str,
+    embryo_id: str,
+    question: Any,
+    timepoint: int | None = None,
+    *,
+    live: Any = None,
+) -> tuple[Any, int]:
+    """Put `question` (words, a `gently_perception.Question`, or None for "why
+    is the frame blank") to `perception` about one embryo's stored volumes.
+    Returns the `Investigation` and the timepoint it was asked about. Records
+    nothing: the caller knows who asked.
+
+    `live` is the run's stage perceiver, whose stage history the question
+    then stands on.
 
     Raises ValueError when there is nothing stored to look at.
     """
-    store, session_id = agent.store, agent.session_id
-    timepoints = sorted({v["timepoint"] for v in store.list_volumes(session_id, embryo_id)})
+    held = getattr(perception, "_frames", {}).get(embryo_id, {})
+    listed = await asyncio.to_thread(store.list_volumes, session_id, embryo_id)
+    timepoints = sorted({v["timepoint"] for v in listed})
     if not timepoints:
         raise ValueError(f"no volumes are stored for {embryo_id} in this session")
     at = timepoints[-1] if timepoint is None else timepoint
@@ -62,9 +76,9 @@ async def investigate_embryo(
         raise ValueError(
             f"{embryo_id} has no volume at t{at}; it has t{timepoints[0]} to t{timepoints[-1]}"
         )
-    perception = _investigator(agent)
 
-    voxel = (store.get_volume_meta(session_id, embryo_id, at) or {}).get("voxel_size_um")
+    meta = await asyncio.to_thread(store.get_volume_meta, session_id, embryo_id, at)
+    voxel = (meta or {}).get("voxel_size_um")
     if voxel and len(voxel) == 3:
         # An uncalibrated volume has no z step of its own: keep perception's.
         perception.voxel_um = tuple(
@@ -72,17 +86,18 @@ async def investigate_embryo(
         )
 
     def take_in(t: int) -> None:
-        volume = store.get_volume(session_id, embryo_id, t)
-        if volume is not None:
-            perception.observe(embryo_id, t, volume=volume)
+        got = store.get_volume(session_id, embryo_id, t)
+        if got is not None:
+            perception.observe(embryo_id, t, volume=got)
 
-    # shortcut: every question re-reads its volumes from disk; keep the frames
-    # between questions if this is asked often enough for that to be felt.
+    # What perception already holds of the earlier timepoints is not read
+    # from disk again. The one
+    # asked about is taken in last, so it is the volume the tools measure.
     for t in [t for t in timepoints if t <= at][-HISTORY:]:
-        await asyncio.to_thread(take_in, t)
+        if t == at or t not in held:
+            await asyncio.to_thread(take_in, t)
 
     # What the run has already read of this embryo, for the question to stand on.
-    live = getattr(agent, "perceiver", None)
     read = live.get_session(embryo_id) if live else None
     if read is not None:
         from gently_perception.perceiver import Session
@@ -92,26 +107,64 @@ async def investigate_embryo(
         )
 
     if question is None:
-        result = await perception.diagnose(embryo_id, at)
-    else:
-        result = await perception.ask(embryo_id, question, at)
+        return await perception.diagnose(embryo_id, at), at
+    return await perception.ask(embryo_id, question, at), at
 
+
+def reading_of(result: Any, timepoint: int, *, question: str, asked: str, by: str) -> dict:
+    """The reading an `Investigation` is kept as. One that ended without an
+    answer (a refusal, a reply that would not parse) carries the question's
+    fallback word, which is not an answer: it is kept as failed."""
+    answered = bool(result.trace.get("answered", True))
+    return questions.reading(
+        question,
+        asked=asked,
+        answer=result.answer if answered else None,
+        status="ok" if answered else "failed",
+        stated_confidence=result.confidence if answered else None,
+        reasoning=result.reasoning,
+        evidence=result.evidence,
+        details=result.details,
+        looks=result.looks,
+        trace=result.trace,
+        timepoint=timepoint,
+        by=by,
+    )
+
+
+async def investigate_embryo(
+    agent: Any,
+    embryo_id: str,
+    question: str | None,
+    timepoint: int | None = None,
+    by: str = "agent",
+) -> Any:
+    """Put `question` to perception about one embryo's stored volumes, once;
+    with no question, ask why the frame is blank. Returns the `Investigation`,
+    and appends it to the embryo's investigations.jsonl.
+
+    Raises ValueError when there is nothing stored to look at.
+    """
+    result, at = await investigate(
+        _investigator(agent),
+        agent.store,
+        agent.session_id,
+        embryo_id,
+        question,
+        timepoint,
+        live=getattr(agent, "perceiver", None),
+    )
     try:
-        store.append_investigation(
-            session_id,
+        agent.store.append_investigation(
+            agent.session_id,
             embryo_id,
-            {
-                "asked_at": datetime.now().isoformat(timespec="seconds"),
-                "timepoint": at,
-                "asked": question or "why is this frame blank?",
-                "answer": result.answer,
-                "confidence": result.confidence,
-                "reasoning": result.reasoning,
-                "evidence": result.evidence,
-                "details": result.details,
-                "looks": result.looks,
-                "trace": result.trace,
-            },
+            reading_of(
+                result,
+                at,
+                question="ask" if question else "blank_frame",
+                asked=question or "why is this frame blank?",
+                by=by,
+            ),
         )
     except Exception:
         logger.warning("investigation of %s not recorded", embryo_id, exc_info=True)
@@ -134,7 +187,8 @@ instead of writing a question: the answer is then one of a fixed set of causes (
 drifted, hatched, never there, failed exposure), with the action that follows from it.
 
 It reads stored volumes only and changes nothing. It costs a few cents and takes ten
-to thirty seconds, so do not use it for what the stage history already says.""",
+to thirty seconds, so do not use it for what the stage history already says. It is asked
+once: to have the same question answered on every volume from now on, use watch_for.""",
     category=ToolCategory.ANALYSIS,
     requires_microscope=False,
     examples=[
@@ -189,6 +243,11 @@ async def ask_perception(
 
     trace = result.trace
     cost = trace.get("cost_usd")
+    if not trace.get("answered", True):
+        return (
+            f"Perception gave no answer ({trace.get('stop_reason') or 'no reply'}). "
+            + (result.reasoning or "")
+        ).strip()
     lines = [result.answer]
     if result.details.get("action"):
         lines.append(f"What follows: {result.details['action']}")
@@ -203,3 +262,160 @@ async def ask_perception(
         + f" · {trace.get('latency_s', 0):.0f}s]"
     )
     return "\n".join(lines)
+
+
+def _standing(found: list) -> str:
+    if not found:
+        return "nothing"
+    return ", ".join(
+        q.name
+        + (f" (every {q.every})" if q.every > 1 else "")
+        + (f" [{' | '.join(q.choices)}]" if q.custom and q.choices else "")
+        for q in found
+    )
+
+
+@tool(
+    name="watch_for",
+    description="""Have perception answer a question about an embryo on every volume from now on.
+
+Each embryo carries standing questions, answered as each of its volumes is acquired; its
+role sets the first ones (stage for lineaging and calibration, reporter_signal for test),
+and the session state lists them as "watching ...". This adds one to an embryo, before
+a run or during it.
+
+`question` is either the name of a built-in (stage, reporter_signal), which costs what
+the role's own reading costs, or your own words. A question in your own words is a model
+call on every volume it is due on: about $0.05 and several seconds each, for as long as
+the embryo is imaged. So give `every` (answer on every Nth timepoint) when the thing
+changes slowly, and stop_watching when you have what you needed. An embryo carries at
+most four of these.
+
+Give `answers`, a short fixed set of words (for example ["yes", "no", "unclear"]),
+whenever you mean to act on the answer: a rule or a stop condition can only fire on an
+answer from a fixed set (trigger_question / trigger_answer, with confirm_timepoints to
+require the same answer several volumes running). Without `answers` the reply is free
+text, for reading only. The answers are filed under a short name made from the question,
+which this tool returns; each one says what it rests on and what it cost.
+
+A run has one budget for these questions across all its embryos ($25 unless changed).
+When it is spent they stop being asked, the run says so once, and the session state
+shows them as paused; the stage and the built-in questions carry on. Set
+`run_budget_usd` to change the budget for the current run (a higher one starts paused
+questions again).
+
+For something you want to know once, about volumes already stored, use ask_perception
+instead: it costs one call, not one per volume.""",
+    category=ToolCategory.ANALYSIS,
+    requires_microscope=False,
+    examples=[
+        ToolExample(
+            "Tell me when embryo 2 starts twitching",
+            {
+                "embryo_id": "embryo_2",
+                "question": "Has the embryo moved inside the eggshell since the last timepoint?",
+                "answers": ["yes", "no", "unclear"],
+            },
+        ),
+        ToolExample(
+            "Also read the reporter on embryo 1",
+            {"embryo_id": "embryo_1", "question": "reporter_signal"},
+        ),
+    ],
+)
+async def watch_for(
+    embryo_id: str,
+    question: str,
+    answers: list[str] | None = None,
+    every: int = 1,
+    run_budget_usd: float | None = None,
+    context: dict | None = None,
+) -> str:
+    """Add a standing question to an embryo.
+
+    Parameters
+    ----------
+    embryo_id : str
+        The embryo, by id or name.
+    question : str
+        A built-in question's name, or the question in plain words.
+    answers : list of str
+        The fixed set of answers perception must choose from. Leave out for free text.
+    every : int
+        Answer on every Nth timepoint. 1 is every volume.
+    run_budget_usd : float
+        What the current run may spend on custom questions in all, in US dollars.
+        Leave out to keep the budget as it is.
+    """
+    said = _change_standing(context, embryo_id, watch=question, answers=answers, every=every)
+    if run_budget_usd is None or said.startswith("Error"):
+        return said
+    orchestrator = getattr((context or {}).get("agent"), "timelapse_orchestrator", None)
+    if orchestrator is None:
+        return said + " The budget was not changed: there is no run to set it on."
+    try:
+        return said + " " + orchestrator.set_question_budget(run_budget_usd)
+    except ValueError as e:
+        return said + f" The budget was not changed: {e}."
+
+
+@tool(
+    name="stop_watching",
+    description="""Stop answering one of an embryo's standing questions.
+
+Takes the question's name as the session state shows it after "watching" (or the words
+it was given to watch_for). Works on a question the role put there too: dropping stage
+from an embryo means its volumes are no longer staged, and rules and stop conditions
+that wait on a stage will not fire for it. The answers already recorded are kept.""",
+    category=ToolCategory.ANALYSIS,
+    requires_microscope=False,
+    examples=[
+        ToolExample(
+            "Stop asking whether embryo 2 is twitching",
+            {
+                "embryo_id": "embryo_2",
+                "question": "has_the_embryo_moved_inside_the_eggshell_since_the",
+            },
+        ),
+    ],
+)
+async def stop_watching(embryo_id: str, question: str, context: dict | None = None) -> str:
+    """Drop a standing question from an embryo.
+
+    Parameters
+    ----------
+    embryo_id : str
+        The embryo, by id or name.
+    question : str
+        The standing question's name, or the words it was added with.
+    """
+    return _change_standing(context, embryo_id, drop=question)
+
+
+def _change_standing(context: dict | None, embryo_id: str, **change: Any) -> str:
+    agent, err = require_agent(context)
+    if err:
+        return err
+    embryo = agent.experiment.get_embryo_by_any_name(embryo_id)
+    eid = embryo.id if embryo else embryo_id
+    try:
+        now = questions.set_standing(
+            agent.experiment,
+            eid,
+            by=(context or {}).get("by") or "agent",
+            store=getattr(agent, "store", None),
+            session_id=getattr(agent, "session_id", None),
+            **change,
+        )
+    except ValueError as e:
+        return f"Error: {e}"
+    said = f"{eid} is now watching: {_standing(now)}."
+    words = change.get("watch")
+    if words and words not in questions.REGISTRY:
+        said += f" The new question is filed as '{questions.slug(words)}'." + (
+            ""
+            if getattr(agent, "api_enabled", True)
+            else " It needs the model, and this "
+            "session is running without it: it will not be answered until it has one."
+        )
+    return said

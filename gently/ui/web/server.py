@@ -459,6 +459,24 @@ class VisualizationServer(Service):
                     preds = self.gently_store.get_predictions(session_id, eid) or []
                 except Exception:
                     preds = []
+                # A detector question's answers (the reporter's) are not rows
+                # of predictions.jsonl; the tiles are given them the same way.
+                try:
+                    preds = preds + [
+                        {
+                            "timepoint": r.get("timepoint"),
+                            "predicted_stage": r.get("answer"),
+                            "reasoning": r.get("reasoning"),
+                            "detector_name": (r.get("trace") or {}).get("detector"),
+                        }
+                        for r in self.gently_store.get_investigations(session_id, eid)
+                        if r.get("by") == "run"
+                        and r.get("status", "ok") == "ok"
+                        and (r.get("trace") or {}).get("detector")
+                    ]
+                    preds.sort(key=lambda p: p.get("timepoint") or 0)
+                except Exception:
+                    logger.debug("run readings not replayed for %s", eid, exc_info=True)
                 if not preds:
                     continue
                 items, puids, last_stage = [], {}, None
@@ -469,7 +487,8 @@ class VisualizationServer(Service):
                     uid = f"volume_{eid}_t{tp:04d}"
                     puids[tp] = uid
                     stage = p.get("predicted_stage")
-                    last_stage = stage or last_stage
+                    if not p.get("detector_name"):  # a row of predictions.jsonl: a stage
+                        last_stage = stage or last_stage
                     items.append(
                         {
                             "timepoint": tp,
@@ -479,7 +498,7 @@ class VisualizationServer(Service):
                             "confidence": p.get("confidence"),
                             "projection_uid": uid,
                             "image_uid": uid,
-                            "detector_name": "perception",
+                            "detector_name": p.get("detector_name") or "perception",
                         }
                     )
                 tracker.detection_reasoning[eid] = items

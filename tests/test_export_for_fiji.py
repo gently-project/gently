@@ -66,6 +66,11 @@ def _session(store, sid="s1"):
             store.store_prediction(
                 1, sid, eid, tp, ["bean", "comma", "1_5_fold"][tp - 1], confidence=0.8
             )
+    store.append_investigation(
+        sid,
+        "embryo_1",
+        {"question": "reporter_signal", "by": "run", "timepoint": 2, "answer": "lit_up"},
+    )
     # brightfield frames filed by uuid, out of frame order on disk
     for frame, when in ((2, "2026-10-04T22:00:00"), (1, "2026-10-04T21:30:00")):
         store.put_snapshot(
@@ -193,6 +198,16 @@ class TestTheRecord:
         assert (
             embryos["embryo_2"]["role"] == "reference" and embryos["embryo_2"]["x_um"] == "-300.0"
         )
+        # the answers that are not stages (a reporter's signal) are beside them
+        (read,) = _rows(out / "readings.csv")
+        assert (read["label"], read["timepoint"], read["question"], read["answer"], read["by"]) == (
+            "A_embryo_1",
+            "2",
+            "reporter_signal",
+            "lit_up",
+            "run",
+        )
+        assert read["status"] == "ok"
         calls = _rows(out / "stage_calls.csv")
         assert [(c["label"], c["timepoint"], c["stage"]) for c in calls][:3] == [
             ("A_embryo_1", "1", "bean"),
@@ -255,7 +270,7 @@ class TestTheRecord:
         seen = []
         export_session(store, sid, progress=lambda d, t, w: seen.append((d, t)))
         done, total = seen[-1]
-        assert done == total and total == 5 + 2 + 2 + 5 + 6
+        assert done == total and total == 5 + 2 + 2 + 5 + 7
         # 5 volumes, 2 brightfield frames copied and 2 into the movie, 5 projections
         # (filed with the volumes), six records
 

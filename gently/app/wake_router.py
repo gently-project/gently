@@ -136,7 +136,7 @@ class WakeRouter:
             if data.get("skipped"):
                 return False
             if data.get("detector_name") != "perception":
-                return False  # role=test pseudo-stages are not developmental
+                return False  # another question's answer is not a developmental stage
             stage = data.get("stage")
             if not stage or stage == "no_object":
                 return False  # empty-field sentinel — not a developmental change

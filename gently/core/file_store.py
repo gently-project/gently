@@ -934,11 +934,45 @@ class FileStore:
         fields = doc.get("fields") if isinstance(doc, dict) else None
         return [dict(f) for f in fields if isinstance(f, dict)] if isinstance(fields, list) else []
 
+    def put_trace(
+        self, session_id: str, embryo_id: str, timepoint: int, data: dict, question: str = ""
+    ) -> Path:
+        """Write a reading's full record to traces/. The embryo's first
+        standing question owns t{NNNN}.json; any other names itself."""
+        name = f"t{timepoint:04d}_{question}.json" if question else f"t{timepoint:04d}.json"
+        path = self._trace_dir(session_id, embryo_id) / name
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+        return path
+
     def append_investigation(self, session_id: str, embryo_id: str, record: dict) -> None:
-        """Append one question put to perception, with its answer and what was
-        looked at, to the embryo's investigations.jsonl."""
+        """Append one reading (gently.harness.questions.reading) to the
+        embryo's investigations.jsonl: every answer perception gave that is
+        not a stage call, standing (`by: run`) or asked once."""
         sd = self._require_session_dir(session_id)
         _append_jsonl(self._embryo_dir_for_session(sd, embryo_id) / "investigations.jsonl", record)
+
+    def get_investigations(self, session_id: str, embryo_id: str) -> list[dict]:
+        """The questions put to perception about this embryo, oldest first. A
+        line cut short by a crash mid-append is passed over."""
+        sd = self._session_dir(session_id)
+        if sd is None:
+            return []
+        path = self._embryo_dir_for_session(sd, embryo_id) / "investigations.jsonl"
+        if not path.exists():
+            return []
+        records = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                # A record from before readings had a name was the agent's.
+                record.setdefault("by", "agent")
+                record.setdefault("question", "ask")
+                records.append(record)
+        return records
 
     def append_temperature_sample(self, session_id: str, sample: dict) -> None:
         """Append one temperature reading to the session's temperature.jsonl."""
@@ -1014,8 +1048,12 @@ class FileStore:
         calibration: dict | None = None,
         role: str | None = None,
         strain: str | None = None,
+        profile: dict | None = None,
     ) -> None:
         """Register or update an embryo in a session.
+
+        ``profile`` is the embryo's own changes to its role's preset (see
+        gently.harness.roles.profile_of). None preserves the existing value.
 
         ``role`` is the experimental role key from gently.harness.roles.REGISTRY
         (e.g. ``"test"``, ``"calibration"``, ``"unassigned"``). Persisted in
@@ -1065,6 +1103,7 @@ class FileStore:
                 else existing.get("calibration"),
                 "role": role if role is not None else existing.get("role", "lineaging"),
                 "strain": strain if strain is not None else existing.get("strain"),
+                "profile": profile if profile is not None else existing.get("profile"),
                 "created_at": existing.get("created_at", _now()),
             }
         else:
@@ -1079,6 +1118,7 @@ class FileStore:
                 # the registry's default (gently.harness.roles.DEFAULT_ROLE)
                 "role": role if role is not None else "lineaging",
                 "strain": strain,
+                "profile": profile,
                 "created_at": _now(),
             }
 

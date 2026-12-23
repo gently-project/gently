@@ -1670,6 +1670,9 @@ const EmbryosManager = {
         const embryoId = data.embryo_id;
         const embryo = this.state.embryos[embryoId];
         if (!embryo) return;
+        // A custom standing question's answer is not a stage or a detector
+        // finding: the tiles and the reasoning panel have no place for it yet.
+        if (data.custom) return;
 
         const detectorName = data.detector_name;
         // Handle both legacy "detected" and perception "is_hatching"

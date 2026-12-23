@@ -46,7 +46,7 @@ class ExpressionMonitoringMode(MonitoringMode):
     """Anticipating fluorescent-reporter onset on TestEmbryos.
 
     On signal onset (intensity_level >= MEDIUM reported by the dopaminergic
-    detector → ``lit_up`` pseudo-stage), the embryo's cadence accelerates
+    detector → the reporter question's ``lit_up`` answer), the embryo's cadence accelerates
     to ``fast_interval`` seconds. Onset firing is per-embryo and requires
     ``onset_confirm_timepoints`` extra consecutive detections to suppress
     single-frame false positives. On sustained saturation

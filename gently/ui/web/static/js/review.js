@@ -1588,6 +1588,46 @@ const ReviewApp = {
             ${term ? `<div class="stage-ontology">${this.escapeHtml(this.stageText(last.stage))} · <a href="https://wormbase.org/species/all/life_stage/${encodeURIComponent(term)}" target="_blank" rel="noopener" title="WormBase life stage">${this.escapeHtml(term)}</a></div>` : ''}`;
     },
 
+    // What perception was asked about this embryo, newest first, at three
+    // depths: the answer (the line), what it rests on (opened), and what was
+    // looked at to get there (opened again). It draws the record's fields and
+    // knows nothing of the question, so any question shows the same way.
+    investigations(e) {
+        const asked = (e.investigations || []).slice().reverse();
+        if (!asked.length) return '';
+        const esc = v => this.escapeHtml(String(v ?? ''));
+        return `<div class="asked">${asked.map(r => {
+            const tr = r.trace || {}; const looks = r.looks || [];
+            const conf = r.confidence ? `${Math.round(r.confidence * 100)}%` : '';
+            const cost = [
+                `${looks.length} look${looks.length === 1 ? '' : 's'}`,
+                tr.cost_usd != null ? `$${Number(tr.cost_usd).toFixed(3)}` : '',
+                tr.latency_s != null ? `${Math.round(tr.latency_s)} s` : '',
+                tr.model || '',
+            ].filter(Boolean).join(' · ');
+            const action = (r.details || {}).action;
+            return `
+            <details class="asked-one">
+                <summary title="${esc(r.asked)}"><span class="asked-t">t${esc(r.timepoint)}</span><span class="asked-answer">${esc(String(r.answer || 'no answer').replace(/_/g, ' '))}</span>${conf ? `<span class="embryo-conf">${conf}</span>` : ''}</summary>
+                <div class="asked-body">
+                    <div class="asked-q">${esc(r.asked)}${r.asked_at ? ` <span class="asked-when">${esc(this.formatDateTime(r.asked_at))}</span>` : ''}</div>
+                    ${action ? `<div class="asked-action">What follows: ${esc(action)}</div>` : ''}
+                    ${r.reasoning ? `<p>${esc(r.reasoning)}</p>` : ''}
+                    ${(r.evidence || []).length ? `<ul>${r.evidence.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+                    <details class="asked-looks">
+                        <summary>${esc(cost)}</summary>
+                        ${looks.map(l => `
+                        <div class="asked-look${l.error ? ' is-error' : ''}">
+                            <code>${esc(l.tool)}(${esc(Object.entries(l.input || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', '))})</code>
+                            ${l.why ? `<div class="asked-why">${esc(l.why)}</div>` : ''}
+                            <pre>${esc(l.error || l.saw)}</pre>
+                        </div>`).join('')}
+                    </details>
+                </div>
+            </details>`;
+        }).join('')}</div>`;
+    },
+
     dose(e) {
         if (e.dose_ms == null) return '';
         const used = Number(e.dose_ms); const budget = Number(e.dose_budget_ms);
@@ -1800,6 +1840,7 @@ const ReviewApp = {
                             <div class="embryo-meta">${e.timepoints || 0} timepoint${(e.timepoints || 0) === 1 ? '' : 's'}${e.strain ? ` · ${this.escapeHtml(e.strain)}` : ''}${e.position && e.position.x != null ? ` · <span class="embryo-pos" title="Stage position">${Number(e.position.x).toFixed(0)}, ${Number(e.position.y).toFixed(0)}</span>` : ''}</div>
                         </div>
                         ${this.stageBar(e)}
+                        ${this.investigations(e)}
                         ${this.dose(e)}
                     </div>`;
                 }).join('')}
