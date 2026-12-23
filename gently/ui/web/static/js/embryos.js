@@ -216,6 +216,7 @@ const EmbryosManager = {
             this._readFor = Object.fromEntries(((data && data.embryos) || [])
                 .map(e => [e.id, { questions: e.questions, answers: e.answers }]));
             if (this.currentView === 'default') this.renderEmbryoCards();
+            this.loadReadings();
         });
         // The brightfield overview channel: a frame of the whole field, per round.
         ClientEventBus.on('IMAGE_ACQUIRED', (data) => this.handleBfFrame(data));
@@ -737,7 +738,8 @@ const EmbryosManager = {
         const latest = reasoning.length > 0 ? reasoning[reasoning.length - 1] : null;
         const cols = this.dashboardConfig.board.columns;
 
-        const stage = latest?.stage || embryo.current_stage || '—';
+        const says = this.glance(embryo);
+        const stage = says.stage || '—';
         const stageIcon = this.getStageIcon(stage);
         const stageName = this.formatStageName(stage);
 
@@ -769,7 +771,7 @@ const EmbryosManager = {
                     <span class="board-status-dot ${status}">●</span>
                     <span class="board-embryo-name">${embryo.embryoId.replace(/embryo_?/i, 'E')}</span>
                 </span>
-                ${cols.includes('stage') ? `<span class="board-col board-col-stage"><span class="board-stage-badge" style="color:${stageColor(stage)}">${stageIcon} ${stageName}</span></span>` : ''}
+                ${cols.includes('stage') ? `<span class="board-col board-col-stage"><span class="board-stage-badge" style="color:${stageColor(stage)}">${says.stage ? `${stageIcon} ${stageName}` : this.escapeHtml(says.text)}</span></span>` : ''}
                 ${cols.includes('clock') ? `<span class="board-col board-col-clock">${clockText}</span>` : ''}
                 ${cols.includes('stereo') ? `<span class="board-col board-col-stereo">${stereoText}</span>` : ''}
                 ${cols.includes('pace') ? `<span class="board-col board-col-pace ${pace.className}">${pace.text}</span>` : ''}
@@ -1002,7 +1004,7 @@ const EmbryosManager = {
             const filtered = skip > 1 ? sorted.filter((_, i) => i % skip === 0 || i === sorted.length - 1) : sorted;
 
             const shortName = embryo.embryoId.replace(/embryo_?/i, 'E');
-            const latestStage = sorted.length > 0 ? this.formatStageName(sorted[sorted.length - 1].stage) : '—';
+            const latestStage = this.escapeHtml(this.glance(embryo).text);
             const isTerminated = !!embryo.isComplete;
             const termReason = embryo.completionReason || '';
             // Short label for the badge — humanise the no_object terminal
@@ -1034,10 +1036,12 @@ const EmbryosManager = {
                 const confNorm = isPending
                     ? 'analyzing…'
                     : this.normalizeConfidence(item.confidence);
-                const stageLabel = isPending ? '…' : this.formatStageName(stage);
+                // Under a frame, the word; in its title, the question it answers.
+                const stageLabel = isPending ? '…' : (this.stageOf(item) ? this.formatStageName(stage) : this.escapeHtml(String(stage).replace(/_/g, ' ')));
+                const cellSays = isPending ? '…' : (this.escapeHtml(this.rowSays(embryo.embryoId, item)) || '—');
                 const cellClass = `filmstrip-cell${isPending ? ' pending' : ''}`;
 
-                html += `<div class="${cellClass}" data-embryo-id="${embryo.embryoId}" data-timepoint="${item.timepoint}" title="T${item.timepoint} — ${stageLabel} — ${confNorm}">`;
+                html += `<div class="${cellClass}" data-embryo-id="${embryo.embryoId}" data-timepoint="${item.timepoint}" title="T${item.timepoint} — ${cellSays} — ${confNorm}">`;
                 if (imageUid) {
                     html += `<img class="filmstrip-thumb" src="/api/images/${imageUid}/png?size=${thumbSize * 2}" loading="lazy" width="${thumbSize}" height="${thumbSize}" style="border-color:${thumbColor}"/>`;
                 } else {
@@ -1208,7 +1212,8 @@ const EmbryosManager = {
 
         const shortName = embryo.embryoId.replace(/embryo_?/i, 'E');
         const latest = sorted.length > 0 ? sorted[sorted.length - 1] : null;
-        const currentStage = latest?.stage || embryo.current_stage || '—';
+        const says = this.glance(embryo);
+        const currentStage = says.stage || '—';
         const conf = latest ? this.normalizeConfidence(latest.confidence) : 'unknown';
         const overtime = latest?.temporal_analysis?.overtime_ratio;
         const rate = overtime ? (1 / overtime).toFixed(1) + 'x' : '—';
@@ -1276,7 +1281,8 @@ const EmbryosManager = {
         // Actual trace
         let actualPath = '';
         let pointsHtml = '';
-        sorted.forEach((item, i) => {
+        // The chart is of stages: only the stage question's answers are on it.
+        sorted.filter(r => this.stageOf(r)).forEach((item, i) => {
             const timestamp = item.timestamp ? new Date(item.timestamp).getTime() : experimentStart + (item.timepoint || 0) * (this.state.baseInterval || 120) * 1000;
             const minutes = (timestamp - experimentStart) / 60000;
             const x = padLeft + (minutes / maxMinutes) * chartW;
@@ -1311,7 +1317,7 @@ const EmbryosManager = {
             <div class="vitals-strip" data-embryo-id="${embryo.embryoId}">
                 <div class="vitals-info">
                     <span class="vitals-name">${shortName}</span>
-                    <span class="vitals-stage" style="color:${stageColor(currentStage)}">${this.formatStageName(currentStage)}</span>
+                    <span class="vitals-stage" style="color:${stageColor(currentStage)}">${this.escapeHtml(says.text)}</span>
                     <span class="vitals-conf">${conf}</span>
                     <span class="vitals-rate">${rate}</span>
                     <span class="vitals-eta">${eta}</span>
@@ -1677,8 +1683,10 @@ const EmbryosManager = {
         const embryoId = data.embryo_id;
         const embryo = this.state.embryos[embryoId];
         if (!embryo) return;
-        // A question put once is not the embryo's current state: it is on the
-        // session's card.
+        // Whoever asked, the selected embryo's panel has a reading to show.
+        if (embryoId === this.selectedEmbryoId) this.loadReadings();
+        // A question put once is not the embryo's current state: it is in the
+        // panel's "asked once" and on the session's card.
         if (data.by && data.by !== 'run') return;
         // The run's latest answer to each standing question, for the tile.
         // (A reading that came back after a newer one is not the latest.)
@@ -1686,9 +1694,10 @@ const EmbryosManager = {
             (embryo.answers ||= {})[data.question] = { answer: data.answer, timepoint: data.timepoint, stable_for: data.stable_for };
         }
         // The reasoning list pairs one reading with the frame it was read
-        // from, and a volume has one frame: a custom question's answer is the
-        // tile's line and has no row there.
-        if (data.custom) {
+        // from, and a volume has one frame: that row is the stage's, or a
+        // detector's (whose event carries its word as `stage`). Any other
+        // question's answer is the tile's line and has no row there.
+        if (data.custom || (data.question && data.question !== 'stage' && !data.stage)) {
             if (this.currentView === 'default') this.updateEmbryoCard(embryoId);
             this.saveState();
             return;
@@ -2178,6 +2187,67 @@ const EmbryosManager = {
     // at a time (DETECTOR_EVALUATED), from the server's replay for a page
     // opened mid-run, and with the embryo list. The newest of them is shown.
     _readFor: {},
+
+    // Only the stage question's answer is a stage. A detector's word rides the
+    // same field of a row, and is an answer to its own question.
+    stageOf(r) {
+        if (!r || !r.stage) return null;
+        return (r.question ? r.question === 'stage' : r.detector_name === 'perception') ? r.stage : null;
+    },
+
+    // A row's answer in words: a stage the way stages are written, any other
+    // question's answer labelled with its question.
+    rowSays(embryoId, r) {
+        if (!r || !r.stage) return '';
+        if (this.stageOf(r)) return this.formatStageName(r.stage);
+        const q = ((this._readFor[embryoId] || {}).questions || []).find(x => x.name === r.question);
+        const label = (q && q.label) || String(r.question || r.detector_name || '').replace(/_/g, ' ');
+        return `${label}: ${String(r.stage).replace(/_/g, ' ')}`;
+    },
+
+    // What a view with room for one thing says of an embryo: its stage when
+    // the stage question has an answer, otherwise its first answer, labelled.
+    glance(embryo) {
+        const rows = (this.detectionReasoning[embryo.embryoId] || []).filter(r => this.stageOf(r))
+            .sort((a, b) => (a.timepoint ?? 0) - (b.timepoint ?? 0));
+        const stage = (rows.length && rows[rows.length - 1].stage) || embryo.current_stage || null;
+        if (stage) return { stage, text: this.formatStageName(stage) };
+        const line = this.tileAnswers(embryo)[0];
+        return { stage: null, text: line ? line.text : '—' };
+    },
+
+    // The selected embryo's readings, in its panel: what it is read for and
+    // what was asked of it once, at the depths the session's card has
+    // (readings.js). Read again, a moment after, whenever a reading lands or
+    // what it is read for changes; what is open stays open.
+    loadReadings() {
+        clearTimeout(this._readingsTimer);
+        this._readingsTimer = setTimeout(async () => {
+            const eid = this.selectedEmbryoId, sid = this.currentSessionId;
+            const at = () => { const b = document.getElementById('embryo-readings'); return b && b.dataset.embryo === eid ? b : null; };
+            if (!eid || !sid || !at() || typeof Readings === 'undefined') return;
+            let got;
+            try {
+                const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/embryos/${encodeURIComponent(eid)}/readings`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                got = await r.json();
+            } catch (err) {
+                const box = at();
+                if (box && !box.children.length) box.innerHTML = `<div class="q-none">What it is read for could not be read (${this.escapeHtml(err.message)}).</div>`;
+                return;
+            }
+            const box = at();
+            if (!box) return;
+            const was = Readings.opened(box);
+            const asked = got.investigations || [];
+            box.innerHTML = `
+                <h3 class="embryo-readings-title">Read for</h3>
+                ${Readings.strips(got, got.stage_ontology)}
+                ${asked.length ? `<h3 class="embryo-readings-title">Asked once</h3><div class="asked">${Readings.asked(asked)}</div>` : ''}`;
+            Readings.reopen(box, was);
+        }, 300);
+    },
+
     tileAnswers(embryo) {
         const held = this._readFor[embryo.embryoId] || {};
         const answers = { ...(held.answers || {}) };
@@ -2386,15 +2456,16 @@ const EmbryosManager = {
         });
 
         // Check if this is perception data (has stage field)
-        const isPerceptionData = reasoning.some(r => r.stage);
+        const isPerceptionData = reasoning.some(r => this.stageOf(r));
+        const says = this.glance(embryo);
 
         // Get stage progression for perception data
         let stageTransitions = [];
         let currentStage = null;
         if (isPerceptionData) {
             const sorted = [...reasoning].sort((a, b) => (a.timepoint ?? 0) - (b.timepoint ?? 0));
-            sorted.forEach(r => {
-                if (r.stage && r.stage !== currentStage) {
+            sorted.filter(r => this.stageOf(r)).forEach(r => {
+                if (r.stage !== currentStage) {
                     stageTransitions.push({
                         stage: r.stage,
                         timepoint: r.timepoint,
@@ -2404,7 +2475,7 @@ const EmbryosManager = {
                 }
             });
             // Get latest stage
-            currentStage = sorted.length > 0 ? sorted[sorted.length - 1].stage : null;
+            currentStage = says.stage;
         }
 
         // Embryo info header
@@ -2450,13 +2521,16 @@ const EmbryosManager = {
             ? stageTransitions[stageTransitions.length - 1].timepoint : null;
         const sentence = isPerceptionData && currentStage
             ? `${sw(currentStage)} ${this.escapeHtml(this.formatStageName(currentStage))}${since != null ? ` since t${since}` : ''} · ${embryo.timepoints} timepoint${embryo.timepoints !== 1 ? 's' : ''}`
-            : `${positiveDetections.length} detection${positiveDetections.length !== 1 ? 's' : ''} · ${embryo.timepoints} timepoint${embryo.timepoints !== 1 ? 's' : ''}`;
+            : `${says.stage || says.text === '—' ? `${positiveDetections.length} detection${positiveDetections.length !== 1 ? 's' : ''}` : this.escapeHtml(says.text)} · ${embryo.timepoints} timepoint${embryo.timepoints !== 1 ? 's' : ''}`;
         void statusIcon;
 
         // The embryo's stage survives a re-render: its image, its playback and
         // the keys stay where they are while the calls around it refresh.
         const kept = panel.querySelector('#embryo-stage');
         const keepStage = kept && kept.dataset.embryo === embryo.embryoId ? kept : null;
+        // So do its readings: they are redrawn when one lands, not with every call.
+        const had = panel.querySelector('#embryo-readings');
+        const keepReadings = had && had.dataset.embryo === embryo.embryoId ? had : null;
         panel.innerHTML = `
             <div class="reasoning-header">
                 <div class="reasoning-embryo-info">
@@ -2473,8 +2547,12 @@ const EmbryosManager = {
             </div>
             <div class="embryo-stage" id="embryo-stage" data-embryo="${this.escapeHtml(embryo.embryoId)}"></div>
             ${this.renderTimelineSparkline(reasoning, embryo.timepoints)}
+            <section class="embryo-readings" id="embryo-readings" aria-label="What perception answered about this embryo" data-embryo="${this.escapeHtml(embryo.embryoId)}"></section>
             <div class="inline-detail-container" id="inline-detail-container"></div>
         `;
+        if (keepReadings) panel.querySelector('#embryo-readings').replaceWith(keepReadings);
+        else this.loadReadings();
+        if (typeof Readings !== 'undefined') Readings.wire(panel, this.currentSessionId);
         if (keepStage) panel.querySelector('#embryo-stage').replaceWith(keepStage);
         this._mountEmbryoStage(embryo.embryoId, !keepStage);
 
@@ -2517,7 +2595,7 @@ const EmbryosManager = {
                 when: c && c.timestamp ? c.timestamp : null,
                 stage: c && !c._pending ? c.stage : null,
                 detector: c && !c._pending ? c.detector_name : null,
-                caption: c && !c._pending && c.stage ? this.formatStageName(c.stage) : '',
+                caption: c && !c._pending ? this.rowSays(embryoId, c) : '',
             });
         }
         return out;
@@ -2537,7 +2615,7 @@ const EmbryosManager = {
             meta: (f, i, all) => [
                 `<span class="ov-now">${f.when ? `<b>${this.formatTime(f.when)}</b> · ` : ''}t<b>${f.frame}</b>/${all.length}</span>`,
                 f.stage
-                    ? `<span><i class="tile-swatch" style="background:${color(f.stage)}" aria-hidden="true"></i> ${this.escapeHtml(this.formatStageName(f.stage))}</span>`
+                    ? `<span><i class="tile-swatch" style="background:${color(f.stage)}" aria-hidden="true"></i> ${this.escapeHtml(f.caption)}</span>`
                     : '<span>no call yet</span>',
                 f.detector && f.detector !== 'perception' ? `<span>${this.escapeHtml(this.formatDetectorName(f.detector))}</span>` : '',
             ].filter(Boolean).join(''),
@@ -3468,7 +3546,7 @@ const EmbryosManager = {
         // Build count text
         let countText = `${evalCount} checked`;
         if (isPerceptionData) {
-            if (uniqueStages.length > 0) countText += `, ${uniqueStages.length} stages`;
+            if (uniqueStages.length > 0) countText += `, ${uniqueStages.length} ${detectionEvents.some(r => this.stageOf(r)) ? 'stages' : 'answers'}`;
             if (hatchingCount > 0) countText += `, hatching detected`;
         } else {
             if (positiveCount > 0) countText += `, ${positiveCount} detected`;

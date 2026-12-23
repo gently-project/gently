@@ -38,6 +38,32 @@ def _reading(question, answer, t, stable, **more):
     }
 
 
+def test_a_late_reading_and_a_question_with_no_frame_leave_the_tile_as_it_is():
+    t = TimelapseStateTracker()
+    t.handle_event("ACQUISITION_STARTED", {"embryo_ids": ["embryo_1"], "interval_seconds": 60})
+    staged = {"detector_name": "perception"}
+    t.handle_event("DETECTOR_EVALUATED", _reading("stage", "comma", 2, 2, stage="comma", **staged))
+    t.handle_event("DETECTOR_EVALUATED", _reading("blank", "no", 2, 2, custom=False, **staged))
+    # Readings that came back after newer ones: for the record only.
+    t.handle_event(
+        "DETECTOR_EVALUATED",
+        _reading("stage", "bean", 1, 1, stage="bean", late=True, **staged),
+    )
+    t.handle_event(
+        "DETECTOR_EVALUATED", _reading("blank", "yes", 1, 1, custom=False, late=True, **staged)
+    )
+
+    embryo = t.to_dict()["embryos"]["embryo_1"]
+    assert embryo["answers"] == {
+        "stage": {"answer": "comma", "timepoint": 2, "stable_for": 2},
+        "blank": {"answer": "no", "timepoint": 2, "stable_for": 2},
+    }
+    assert embryo["current_stage"] == "comma"
+    # A built-in question that is not the stage, whose event carries no
+    # detector's word, is a line of the tile and never a cell of its stage bar.
+    assert {r["question"] for r in t.detection_reasoning["embryo_1"]} == {"stage"}
+
+
 def test_each_reading_is_the_questions_latest_answer():
     t = TimelapseStateTracker()
     t.handle_event("ACQUISITION_STARTED", {"embryo_ids": ["embryo_1"], "interval_seconds": 60})

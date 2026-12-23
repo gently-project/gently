@@ -679,6 +679,15 @@ button.asked-t:hover, button.asked-t:focus-visible { color: var(--text); }
 .asked-look pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; max-height: 160px; overflow: auto; }
 .asked-look.is-error pre { color: var(--accent-red); }
 .asked-why { font-style: italic; }
+.asked-failed { color: var(--accent-red); font-weight: 500; }
+.q-readings { margin-top: 2px; font-size: 12px; }
+.q-readings > summary { cursor: pointer; color: var(--text-muted); font-size: 11px; }
+.q-readings-body { margin: 2px 0 6px 10px; max-height: 280px; overflow: auto; }
+
+/* The same strips and lists in the embryo's panel on the Embryos page. */
+.embryo-readings { padding: 6px 12px 10px; border-top: 1px solid var(--border); }
+.embryo-readings:empty { display: none; }
+.embryo-readings-title { margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
 
 .dose { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
 .dose-bar { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; margin-top: 3px; }

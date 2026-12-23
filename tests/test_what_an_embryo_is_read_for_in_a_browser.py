@@ -3,8 +3,9 @@
 A run answers each embryo's standing questions on every volume. The Sessions
 page draws each question's answers as a strip on the embryo's card, marked at
 the moment the page's scrubber is on; the live tile says the current answers;
-Operate lists what an embryo is read for and changes it through the one route;
-a rule that only watches says what it would have done. Launched as the other
+the embryo's panel has the same strips, each reading opened in full; Operate
+lists what perception can read as checkboxes and changes several embryos
+through the one route; a rule that only watches says what it would have done. Launched as the other
 browser tests are: the real app, offline, on a storage root of its own, with
 the session `just seed` writes.
 """
@@ -222,6 +223,11 @@ def _call(app, method, path, body=None):
         return e.code, json.loads(e.read() or b"{}")
 
 
+def _known(app):
+    """What perception can read on every volume, as the app lists it."""
+    return _call(app, "GET", "/api/questions")[1]["questions"]
+
+
 def _cards(page, app):
     page.goto(f"{app['url']}/#sessions:{app['sid']}", wait_until="domcontentloaded")
     page.locator('.session-tabs .tab[data-tab="embryos"]').click(timeout=20_000)
@@ -388,6 +394,45 @@ def test_a_tile_says_the_current_answers_and_a_page_opened_later_says_the_same(p
     assert tile("e03").locator(".stage-bar span").count() == 12
     _shot(page, "tiles")
 
+    # A reading that came back after a newer one is for the record: the tile
+    # keeps the answer it has, and how long it has held.
+    page.evaluate(
+        "evs => evs.forEach(e => ClientEventBus.emit('DETECTOR_EVALUATED', e))",
+        [
+            {
+                **_reading("e02", "reporter_signal", "no_signal", 1, **lit),
+                "timepoint": 11,
+                "late": True,
+            },
+            {**_reading("e03", watched, "yes", 1, custom=True), "timepoint": 11, "late": True},
+            {
+                **_reading("e01", "stage", "bean", 1, stage="bean", detector_name="perception"),
+                "timepoint": 5,
+                "late": True,
+            },
+        ],
+    )
+    assert said(tile)["e02"] == ["Reporter signal: lit up ×3"]
+    assert said(tile)["e03"] == [f"{label}: no ×1"]
+    assert tile("e01").locator(".tile-stage").inner_text() == "Hatching"
+
+    # A built-in question that is not the stage and comes with no detector's
+    # word (its event has no `stage`): a line of the tile, never a cell of
+    # the stage bar, never the stage.
+    other = next(q for q in _known(app) if q["name"] not in ("stage", "reporter_signal"))
+    assert _call(app, "PUT", "/api/embryos/e01/questions", {"watch": other["name"]})[0] == 200
+    line = tile("e01").locator(".tile-answer")
+    line.filter(has_text="no answer yet").wait_for(timeout=10_000)
+    page.evaluate(
+        "e => ClientEventBus.emit('DETECTOR_EVALUATED', e)",
+        _reading("e01", other["name"], "no", 4, custom=False, detector_name="perception"),
+    )
+    assert line.all_inner_texts() == [f"{other['label']}: no ×4"]
+    assert tile("e01").locator(".tile-stage").inner_text() == "Hatching"
+    assert tile("e01").locator(".stage-bar span").count() == 12
+    assert _call(app, "PUT", "/api/embryos/e01/questions", {"drop": other["name"]})[0] == 200
+    line.wait_for(state="detached")
+
     # Another page, opened now with nothing of its own kept: the server's replay.
     ctx = browser.new_context(viewport={"width": 1500, "height": 950})
     try:
@@ -399,47 +444,155 @@ def test_a_tile_says_the_current_answers_and_a_page_opened_later_says_the_same(p
 # ---- Operate: what an embryo is read for, and changing it ---------------------
 
 
-def _read_for(page, app, embryo="e01"):
+def _read_for(page, app, pane="scope", host="#op-erail-readfor", roster="#op-erail-list"):
     page.goto(app["url"], wait_until="domcontentloaded")
     page.locator('nav button[data-tab="devices"]').click()
+    page.locator(f'button.view-btn[data-view="{pane}"]').click()
+    panel = page.locator(host)
+    panel.locator("input[data-q]").first.wait_for(timeout=20_000)
+
+    def row(embryo):
+        return page.locator(f'{roster} [data-embryo="{embryo}"]')
+
+    return panel, row
+
+
+def _pick(panel, *embryos):
+    """The panel's own embryo buttons: these pressed, and no other."""
+
+    def pressed():
+        return panel.locator('[data-for][aria-pressed="true"]').evaluate_all(
+            "els => els.map(e => e.dataset.for)"
+        )
+
+    for e in embryos:
+        if e not in pressed():
+            panel.locator(f'[data-for="{e}"]').click()
+    for e in pressed():
+        if e not in embryos:
+            panel.locator(f'[data-for="{e}"]').click()
+    assert pressed() == sorted(embryos)
+
+
+def _own(app, embryo):
+    profile = FileStore(app["root"]).get_embryo(app["sid"], embryo).get("profile", {})
+    return profile.get("questions")
+
+
+def test_a_built_in_question_is_ticked_onto_two_embryos_at_once(page, app):
+    known = _known(app)
+    panel, row = _read_for(page, app)
+    boxes = panel.locator("input[data-q]")
+    # Everything perception can read is there to tick, by its label, with what it is.
+    assert boxes.evaluate_all("els => els.map(e => e.dataset.q)") == [q["name"] for q in known]
+    assert panel.locator(".rf-pick .rf-what").all_inner_texts() == [q["label"] for q in known]
+    for q in known:
+        line = panel.locator(".rf-q", has=page.locator(f'input[data-q="{q["name"]}"]'))
+        assert line.locator(".rf-desc").inner_text() == q["description"]
+        if q["source"] != "volume":
+            # Listed, and said why it cannot be ticked.
+            assert line.locator("input").is_disabled()
+            assert "Not available" in line.locator(".rf-cost").inner_text()
+        elif q["cost"] != "low":
+            assert "a model call per volume" in line.locator(".rf-cost").inner_text()
+
+    # One embryo: what its role gives it is ticked, and marked as the role's.
+    row("e01").locator(".rp-label").click()
+    assert "Embryo 01" in panel.locator(".rf-who").inner_text()
+    assert boxes.evaluate_all("els => els.filter(e => e.checked).map(e => e.dataset.q)") == [
+        "stage"
+    ]
+    stage = panel.locator(".rf-q", has=page.locator('input[data-q="stage"]'))
+    assert stage.locator(".rf-from").inner_text() == "role"
+    assert row("e01").locator(".rp-reads").inner_text() == "stage"
+    # The embryo with a question of its own lists it by its words, with how often.
+    row("e03").locator(".rp-label").click()
+    asked = panel.locator(".rf-asked")
+    assert asked.locator(".rf-what").all_inner_texts() == [WATCHED]
+    assert "every 2 timepoints" in asked.locator(".rf-meta").inner_text()
+    assert row("e03").locator(".rp-reads").inner_text().startswith("stage, ")
+
+    # Two embryos selected the way the list selects several: one tick, both changed.
+    row("e01").locator(".rp-label").click()
+    row("e04").locator(".rp-label").click(modifiers=["Control"])
+    assert "2 embryos" in panel.locator(".rf-who").inner_text()
+    add = next(q for q in known if q["name"] != "stage" and q["source"] == "volume")
+    panel.get_by_label(add["label"], exact=True).check()
+    for embryo in ("e01", "e04"):
+        row(embryo).locator(".rp-reads", has_text=add["label"].lower()).wait_for(timeout=10_000)
+        assert row(embryo).locator(".rp-reads").inner_text() == f"stage, {add['label'].lower()}"
+        assert _own(app, embryo) == [{"name": add["name"], "every": 1}]
+    line = panel.locator(".rf-q", has=page.locator(f'input[data-q="{add["name"]}"]'))
+    assert line.locator(".rf-from").inner_text() == "own"
+    assert stage.locator(".rf-from").inner_text() == "role"
+    _shot(page, "read-for")
+
+    # On one and not the other, the box is neither ticked nor clear.
+    assert _call(app, "PUT", "/api/embryos/e04/questions", {"drop": add["name"]})[0] == 200
+    page.wait_for_function(
+        'n => document.querySelector(`#op-erail-readfor input[data-q="${n}"]`).indeterminate',
+        arg=add["name"],
+    )
+    # Cleared, it is taken off every one that had it.
+    box = panel.get_by_label(add["label"], exact=True)
+    box.check()
+    row("e04").locator(".rp-reads", has_text=add["label"].lower()).wait_for(timeout=10_000)
+    box.uncheck()
+    for embryo in ("e01", "e04"):
+        row(embryo).locator(".rp-reads", has_text=add["label"].lower()).wait_for(state="detached")
+        assert _own(app, embryo) is None
+
+    _shot(page, "read-for-scope")
+
+    # The same panel under Acquisition's table, on the same selection. With a
+    # run's rows showing there, its own embryo buttons are how one is picked.
     page.locator('button.view-btn[data-view="acquire"]').click()
-    panel = page.locator("#op-readfor")
-    panel.locator("#rf-embryo").select_option(embryo)
-    return panel
+    acq = page.locator("#op-readfor")
+    assert acq.locator(".rf-pick .rf-what").all_inner_texts() == [q["label"] for q in known]
+    _pick(acq, "e02")
+    assert "Embryo 02" in acq.locator(".rf-who").inner_text()
+    assert acq.locator("input[data-q]").evaluate_all(
+        "els => els.filter(e => e.checked).map(e => e.dataset.q)"
+    ) == ["reporter_signal"]
+    _pick(acq, "e01", "e02")
+    assert "2 embryos" in acq.locator(".rf-who").inner_text()
+    # Each is read for one thing the other is not: neither box is ticked.
+    assert acq.locator("input[data-q]").evaluate_all(
+        "els => els.filter(e => e.indeterminate).map(e => e.dataset.q)"
+    ) == ["stage", "reporter_signal"]
+    _shot(page, "read-for-acquisition")
 
 
-def test_a_question_is_added_refused_and_dropped_through_the_one_door(page, app):
-    panel = _read_for(page, app)
-    asked = panel.locator(".rf-q .rf-what")
-    assert asked.all_inner_texts() == ["Stage"]
-    # The embryo with a question of its own lists it by its words.
-    panel.locator("#rf-embryo").select_option("e03")
-    assert asked.all_inner_texts() == ["Stage", WATCHED]
-    assert "every 2 timepoints" in panel.locator(".rf-q .rf-meta").inner_text()
-    panel.locator("#rf-embryo").select_option("e01")
+def test_a_question_in_words_is_added_refused_and_dropped_through_the_one_door(page, app):
+    panel, _row = _read_for(page, app, pane="acquire", host="#op-readfor")
+    row = lambda e: page.locator(f'#op-erail-list [data-embryo="{e}"]')  # noqa: E731
+    _pick(panel, "e01")
+    asked = panel.locator(".rf-asked .rf-what")
+    assert asked.count() == 0
 
     panel.locator(".rf-add > summary").click()
-    assert "one model call for every volume" in panel.locator(".rf-note").inner_text()
+    assert "model call for every volume" in panel.locator(".rf-note").inner_text()
     # The door refuses a single fixed answer, and its own words are shown.
     panel.get_by_label("The question, in words").fill("Is it twitching?")
     panel.get_by_label("Answers it must choose from").fill("yes")
     panel.get_by_role("button", name="Ask", exact=True).click()
-    error = panel.locator("#rf-error")
+    error = panel.locator(".rf-error")
     error.wait_for(state="visible")
     assert error.inner_text() == "answers must be two or more different words, or left out"
-    assert asked.all_inner_texts() == ["Stage"]
+    assert asked.count() == 0
     _shot(page, "read-for-refused")
 
     panel.get_by_label("Answers it must choose from").fill("yes, no")
     panel.get_by_label("Every Nth timepoint").fill("2")
     panel.get_by_role("button", name="Ask", exact=True).click()
     # It comes back as the embryo list, not from the form.
-    page.wait_for_function("document.querySelectorAll('#rf-list .rf-q').length === 2")
-    assert asked.all_inner_texts() == ["Stage", "Is it twitching?"]
+    panel.locator(".rf-asked").wait_for(timeout=10_000)
+    assert asked.all_inner_texts() == ["Is it twitching?"]
+    assert "every 2 timepoints" in panel.locator(".rf-asked .rf-meta").inner_text()
     assert not error.is_visible()
     assert panel.get_by_label("The question, in words").input_value() == ""
-    kept = FileStore(app["root"]).get_embryo(app["sid"], "e01")["profile"]["questions"]
-    assert kept == [
+    assert row("e01").locator(".rp-reads").text_content() == "stage, is it twitching?"
+    assert _own(app, "e01") == [
         {
             "name": "is_it_twitching",
             "every": 2,
@@ -447,13 +600,14 @@ def test_a_question_is_added_refused_and_dropped_through_the_one_door(page, app)
             "choices": ["yes", "no"],
         }
     ]
-    _shot(page, "read-for")
+    _shot(page, "read-for-own")
 
     # Another client of the same door (the agent's watch_for goes through the
     # same function): the list follows without a reload.
     status, _ = _call(app, "PUT", "/api/embryos/e01/questions", {"watch": "Is it cut off in z?"})
     assert status == 200
-    page.wait_for_function("document.querySelectorAll('#rf-list .rf-q').length === 3")
+    page.wait_for_function("document.querySelectorAll('#op-readfor .rf-asked').length === 2")
+    assert row("e01").locator(".rp-reads").text_content() == "stage, is it twitching? +1"
     # And the tile is told what the embryo is now read for.
     page.locator('nav button[data-tab="embryos"]').click()
     tile = page.locator('.embryo-tile[data-embryo-id="e01"] .tile-answer')
@@ -466,10 +620,134 @@ def test_a_question_is_added_refused_and_dropped_through_the_one_door(page, app)
     for words in ("Is it cut off in z?", "Is it twitching?"):
         panel.get_by_role("button", name=f"Stop asking: {words}").click()
         panel.locator(".rf-what", has_text=words).wait_for(state="detached")
-    assert asked.all_inner_texts() == ["Stage"]
-    assert "questions" not in FileStore(app["root"]).get_embryo(app["sid"], "e01").get(
-        "profile", {}
+    assert asked.count() == 0
+    assert _own(app, "e01") is None
+
+
+# ---- the Embryos page: the selected embryo's panel ----------------------------
+
+
+def test_the_embryos_panel_has_its_readings_at_three_depths(page, app):
+    tile = _tiles(page, app)
+    watched = questions.slug(WATCHED)
+    tile("e03").click()
+    panel = page.locator("#embryo-readings")
+    panel.locator(".q-strip").first.wait_for(timeout=20_000)
+
+    # The answer at a glance: a strip per standing question, as on the session's card.
+    def strip(name):
+        return panel.locator(f'.q-strip[data-q="{name}"]')
+
+    assert panel.locator(".q-strip .q-label").all_inner_texts() == ["Stage", WATCHED, DRIFT]
+    assert strip("stage").locator(".q-answer").inner_text() == "pretzel"
+    assert strip("stage").locator(".q-stable").inner_text().startswith("×")
+    assert strip(watched).locator(".q-answer").inner_text() == "yes"
+    assert strip(watched).locator(".q-stable").inner_text() == "×2"
+    assert strip(watched).locator(".q-note").all_inner_texts() == [
+        "every 2 timepoints",
+        "paused (budget)",
+    ]
+    assert strip(questions.slug(DRIFT)).locator(".q-note").all_inner_texts() == ["no longer asked"]
+    assert "%" not in panel.inner_text()
+
+    # What it rests on: the stage's readings, read when the list is opened.
+    assert strip("stage").locator(".asked-one").count() == 0
+    strip("stage").locator(".q-readings > summary").click()
+    each = strip("stage").locator(".asked-one")
+    each.first.wait_for(timeout=10_000)
+    assert each.count() == 12
+    assert each.first.locator(".asked-t").inner_text() == "t11"
+    assert each.first.locator(".asked-answer").inner_text() == "pretzel"
+    each.first.locator(":scope > summary").click()
+    assert "consistent with pretzel" in each.first.locator(".asked-body p").inner_text()
+    # The full trail: what it looked at and what it cost.
+    cost = each.first.locator(".asked-looks > summary")
+    assert cost.inner_text().startswith("0 looks · ")
+    cost.click()
+    assert "%" not in panel.inner_text() and "confidence" not in panel.inner_text().lower()
+    _shot(page, "embryo-panel")
+
+    # A reading that failed lands: the strip keeps its answer, the list says
+    # it failed and why, and what was open stays open.
+    strip(watched).locator(".q-readings > summary").click()
+    strip(watched).locator(".asked-one").first.wait_for(timeout=10_000)
+    assert strip(watched).locator(".asked-one").count() == 6
+    FileStore(app["root"]).append_investigation(
+        app["sid"],
+        "e03",
+        questions.reading(
+            watched,
+            asked=WATCHED,
+            answer=None,
+            timepoint=11,
+            by="run",
+            status="failed",
+            stated_confidence=0.9,
+            trace={"error": "the model did not answer"},
+        ),
     )
+    page.evaluate(
+        "e => ClientEventBus.emit('DETECTOR_EVALUATED', e)",
+        {"embryo_id": "e03", "timepoint": 11, "question": watched, "by": "run", "custom": True},
+    )
+    failed = strip(watched).locator(".asked-one.is-failed")
+    failed.wait_for(timeout=10_000)
+    assert strip(watched).locator(".asked-one").count() == 7
+    assert failed.locator(".asked-answer").inner_text() == "failed: the model did not answer"
+    assert strip(watched).locator(".q-answer").inner_text() == "yes"
+    assert each.count() == 12
+    assert each.first.locator(".asked-body").is_visible()
+    failed.scroll_into_view_if_needed()
+    _shot(page, "embryo-panel-failed")
+
+    # What was asked of it once is under them, and one that lands now joins it.
+    tile("e01").click()
+    once = panel.locator(".asked > .asked-one")
+    once.first.wait_for(timeout=10_000)
+    had = once.count()
+    assert panel.locator(".embryo-readings-title").all_inner_texts() == ["READ FOR", "ASKED ONCE"]
+    FileStore(app["root"]).append_investigation(
+        app["sid"],
+        "e01",
+        questions.reading("ask", asked="Is it drifting?", answer="No.", timepoint=11, by="agent"),
+    )
+    page.evaluate(
+        "e => ClientEventBus.emit('DETECTOR_EVALUATED', e)",
+        {"embryo_id": "e01", "by": "agent", "detector_name": "ask_perception", "question": "ask"},
+    )
+    page.wait_for_function(
+        "n => document.querySelectorAll('#embryo-readings .asked > .asked-one').length === n",
+        arg=had + 1,
+    )
+    assert once.first.locator(".asked-answer").inner_text() == "No."
+
+
+def test_a_reporters_word_is_never_shown_as_a_stage(page, app):
+    tile = _tiles(page, app)
+    tile("e02").click()
+    # The panel's header: the answer with its question, not "lit up" as a stage.
+    said = page.locator("#reasoning-panel .reasoning-sentence").inner_text()
+    assert said.startswith("Reporter signal: lit up saturating ×2")
+    assert page.locator("#reasoning-panel .stage-jump").count() == 0
+    # Its readings are its one question's, drawn as any question's are.
+    strip = page.locator("#embryo-readings .q-strip")
+    strip.first.wait_for(timeout=10_000)
+    assert strip.locator(".q-label").all_inner_texts() == ["Reporter signal"]
+    assert strip.locator(".q-answer").inner_text() == "lit up saturating"
+    _shot(page, "embryo-panel-reporter")
+    # The table: the stage column says the same, and a staged embryo its stage.
+    page.locator('#view-switcher button.view-btn[data-view="board"]').click()
+    row = page.locator('.board-row[data-embryo-id="e02"] .board-col-stage')
+    assert row.inner_text().strip() == "Reporter signal: lit up saturating ×2"
+    staged = page.locator('.board-row[data-embryo-id="e01"] .board-col-stage').inner_text()
+    assert "Hatching" in staged
+    _shot(page, "embryo-table")
+    page.locator('#view-switcher button.view-btn[data-view="vitals"]').click()
+    vitals = page.locator('.vitals-strip[data-embryo-id="e02"]')
+    assert vitals.locator(".vitals-stage").inner_text() == "Reporter signal: lit up saturating ×2"
+    # Its answers are not points on the chart of stages.
+    assert vitals.locator(".vitals-point").count() == 0
+    assert page.locator('.vitals-strip[data-embryo-id="e01"] .vitals-point').count() == 12
 
 
 # ---- a question put once, and a rule that only watches ------------------------

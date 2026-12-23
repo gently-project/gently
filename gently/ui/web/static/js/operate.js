@@ -4514,7 +4514,12 @@ const OperateManager = (function () {
                 });
             }
         }
-        if (typeof ReadForPanel !== 'undefined') ReadForPanel.mount('op-readfor');
+        // Under each list embryos are selected from: where they are found
+        // (Scope's rail) and where the run is laid out (Acquisition's table).
+        if (typeof ReadForPanel !== 'undefined') {
+            ReadForPanel.mount('op-erail-readfor');
+            ReadForPanel.mount('op-readfor');
+        }
         mountFieldsPanels();
         mountLightPanel();
         if (typeof CameraPanel !== 'undefined') {

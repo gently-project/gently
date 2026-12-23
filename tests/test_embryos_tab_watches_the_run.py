@@ -168,7 +168,7 @@ class TestTheEmbryoHasTheSamePlayerAsTheOverview:
         assert "OverviewStage.mount('embryos-overview'" in EMBRYOS
 
     def test_the_selected_embryo_gets_a_stage_of_its_projections(self):
-        panel = _fn(EMBRYOS, "renderReasoningPanel() {", 8000)
+        panel = _fn(EMBRYOS, "renderReasoningPanel() {", 9000)
         assert 'id="embryo-stage"' in panel
         assert "this._mountEmbryoStage(embryo.embryoId, !keepStage)" in panel
         mount = _fn(EMBRYOS, "_mountEmbryoStage(embryoId, fresh) {", 2600)
@@ -178,7 +178,7 @@ class TestTheEmbryoHasTheSamePlayerAsTheOverview:
         assert "/projection?embryo=" in frames and "scalable: false" in frames
 
     def test_the_stage_survives_a_re_render(self):
-        panel = _fn(EMBRYOS, "renderReasoningPanel() {", 8000)
+        panel = _fn(EMBRYOS, "renderReasoningPanel() {", 9000)
         assert "panel.querySelector('#embryo-stage').replaceWith(keepStage)" in panel
 
     def test_the_detail_follows_the_stage_and_the_stage_follows_a_chosen_call(self):

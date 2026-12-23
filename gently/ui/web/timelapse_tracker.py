@@ -170,9 +170,11 @@ class TimelapseStateTracker:
                     "stable_for": data.get("stable_for"),
                 }
             # The reasoning list pairs one reading with the frame it was read
-            # from, and a volume has one frame: a custom question's answer is
-            # on the tile's line and has no row here.
-            if eid and by_run and not data.get("custom"):
+            # from, and a volume has one frame: that row is the stage's, or a
+            # detector's (whose event carries its word as `stage`). Any other
+            # question's answer is on the tile's line and has no row here.
+            framed = data.get("question") in (None, "stage") or data.get("stage")
+            if eid and by_run and not data.get("custom") and framed:
                 timepoint = data.get("timepoint")
                 # Look up projection UID for this timepoint
                 projection_uid = None

@@ -963,6 +963,101 @@ def create_router(server) -> APIRouter:
         data = await asyncio.to_thread(session_sequence, store, session_id)
         return {"session_id": session_id, **data}
 
+    @router.get("/api/sessions/{session_id}/embryos/{embryo_id}/readings")
+    async def get_embryo_readings(session_id: str, embryo_id: str, question: str | None = None):
+        """What perception answered about one embryo.
+
+        With no `question`: the embryo's part of the session payload, for the
+        embryo's panel: `{embryo_id, stage, questions, investigations,
+        stage_ontology}`, each standing question with `{timepoint, answer}`
+        per reading.
+
+        With `question`: that standing question's readings in full, oldest
+        first, as `{readings: [...]}`: reasoning, evidence, details, looks
+        and trace. Fetched when a reading is opened. A reading that failed,
+        was refused or was skipped is among them, with its status and no
+        answer. No statement of the model's own confidence is sent.
+        """
+        store = _file_store()
+        if store is None:
+            raise HTTPException(status_code=503, detail="Store not available")
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        def gather():
+            if question is not None:
+                return _readings_in_full(store, session_id, embryo_id, question)
+            embryos, _frames = _what_to_look_at(store, session_id)
+            _add_dose(embryos, _checkpoint(store, session_id))
+            return next((e for e in embryos if e["embryo_id"] == embryo_id), None)
+
+        got = await asyncio.to_thread(gather)
+        if got is None:
+            raise HTTPException(status_code=404, detail="Embryo not found")
+        if question is not None:
+            return {"embryo_id": embryo_id, "question": question, "readings": got}
+        keep = ("embryo_id", "stage", "questions", "investigations")
+        return {**{k: got[k] for k in keep}, "stage_ontology": _stage_ontology()}
+
+    def _readings_in_full(store, sid: str, eid: str, name: str) -> list[dict] | None:
+        """One standing question's readings as they were recorded. The stage's
+        are the rows of predictions.jsonl, each with the trace its volume's
+        trace file kept; every other question's are the run's lines of
+        investigations.jsonl. (A session from before readings kept a
+        detector's answers as rows too: they go with the question they
+        answered, as on the session's card.)"""
+        from gently.harness import questions
+
+        embryo = next((e for e in store.list_embryos(sid) or [] if e.get("embryo_id") == eid), None)
+        if embryo is None:
+            return None
+        hidden = ("confidence", "stated_confidence")
+        out = [
+            {k: v for k, v in r.items() if k not in hidden}
+            for r in store.get_investigations(sid, eid)
+            if r.get("by") == "run" and r.get("question") == name
+        ]
+        preds = store.get_predictions(sid, eid) or []
+        home = questions.legacy_question(
+            (p.get("predicted_stage") for p in preds), embryo.get("role")
+        )
+        if home == name:
+            traces = store._trace_dir(sid, eid)
+            for p in preds:
+                tp = p.get("timepoint")
+                kept: dict = {}
+                for path in (traces / f"t{tp:04d}_{name}.json", traces / f"t{tp:04d}.json"):
+                    try:
+                        doc = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    # The embryo's first question owns the unnamed file.
+                    if isinstance(doc, dict) and "predicted_stage" in doc:
+                        if isinstance(doc.get("trace"), dict):
+                            kept = doc["trace"]
+                        break
+                if not kept and p.get("execution_time_ms") is not None:
+                    kept = {"latency_s": float(p["execution_time_ms"]) / 1000}
+                details = {k: p[k] for k in ("observed_features", "is_transitional") if p.get(k)}
+                out.append(
+                    {
+                        "question": name,
+                        "status": "ok",
+                        "asked": None,
+                        "answer": p.get("predicted_stage"),
+                        "reasoning": p.get("reasoning") or "",
+                        "evidence": [],
+                        "details": details,
+                        "looks": [],
+                        "trace": kept,
+                        "timepoint": tp,
+                        "asked_at": p.get("created_at"),
+                        "by": "run",
+                    }
+                )
+        out.sort(key=lambda r: r.get("timepoint") or 0)
+        return out
+
     def _what_to_look_at(
         store, sid: str, snapshot: dict | None = None
     ) -> tuple[list[dict], list[dict]]:

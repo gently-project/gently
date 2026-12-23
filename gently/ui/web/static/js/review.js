@@ -591,11 +591,6 @@ const ReviewApp = {
         }
     },
 
-    stageText(stage) {
-        if (!stage) return '';
-        return String(stage).replace(/_/g, ' ').replace(/^1 5 fold$/, '1.5-fold').replace(/(\d) fold$/, '$1-fold');
-    },
-
     // ---- the list -----------------------------------------------------------
 
     // ---- filters ------------------------------------------------------------
@@ -1493,12 +1488,15 @@ const ReviewApp = {
     scrubAll(t) {
         this._scrubT = t;
         document.querySelectorAll('.embryo-thumb[data-embryo]').forEach(el => { if (el._showAt) el._showAt(t); });
-        this.markStrips(t);
+        Readings.mark(document.getElementById('session-tab-content'), this.currentSession && this.currentSession.embryos, t);
         const at = document.getElementById('session-scrub-at'), input = document.getElementById('session-scrub-in');
         if (at && input) at.textContent = `t ${t == null ? input.max : t} of ${input.max}`;
     },
 
     wireScrub() {
+        // A strip's readings are read in full when its list is opened.
+        const tab = document.getElementById('session-tab-content');
+        if (tab && this.currentSession) Readings.wire(tab, this.currentSession.session_id);
         const bar = document.getElementById('session-scrub'), input = document.getElementById('session-scrub-in');
         const most = Math.max(0, ...((this.currentSession && this.currentSession.embryos) || [])
             .map(e => Math.max(0, ...(e.projection_timepoints || [0]))));
@@ -1566,105 +1564,6 @@ const ReviewApp = {
         });
     },
 
-    // A stage's WormBase life-stage id, from the session payload's stage_ontology.
-    stageTerm(stage) {
-        const map = (this.currentSession && this.currentSession.stage_ontology) || {};
-        return map[stage] || map[String(stage).replace(/-/g, '')] || null;
-    },
-
-    // Consecutive readings that gave one answer, as one segment: a strip of
-    // 300 readings is a few spans.
-    answerRuns(readings) {
-        const runs = [];
-        readings.forEach(p => {
-            const r = runs[runs.length - 1];
-            if (r && r.answer === p.answer) { r.n++; r.last = p; } else runs.push({ answer: p.answer, n: 1, first: p, last: p });
-        });
-        return runs;
-    },
-
-    // An answer in words: a stage the way stages are written, anything else as it was given.
-    answerText(q, answer) {
-        return q.name === 'stage' ? this.stageText(answer) : String(answer ?? '').replace(/_/g, ' ');
-    },
-
-    // What the run read this embryo for: one strip per standing question,
-    // each the same three things whatever was asked. The head says the
-    // question, its latest answer and how many readings in a row gave it; the
-    // bar is the answers along time, a segment per run of equal answers; the
-    // key says the first and the latest in words. The stage keeps its ramp;
-    // any other question takes the palette (--q-1 to --q-6, review.css) in the
-    // order of its fixed answers, or of first appearance when it has none.
-    // With more answers than the palette has colours the bar stops colouring
-    // and shows only where the answer changed.
-    Q_COLOURS: 6,
-    questionStrips(e) {
-        const qs = e.questions || [];
-        if (!qs.length) return '<div class="q-none">nothing read yet</div>';
-        const esc = v => this.escapeHtml(String(v ?? ''));
-        return qs.map(q => {
-            const isStage = q.name === 'stage';
-            const say = a => this.answerText(q, a);
-            const got = (q.readings || []).filter(r => r.answer != null);
-            const last = got[got.length - 1];
-            // A session whose stage is known only from its saved state has no reading to draw.
-            const latest = last ? last.answer : (isStage ? e.stage : null);
-            const order = [...new Set([...(q.choices || []), ...got.map(r => r.answer)])];
-            const changes = !isStage && order.length > this.Q_COLOURS;
-            const colour = a => isStage ? (typeof stageColor === 'function' ? stageColor(a) : 'var(--text-muted)')
-                : changes ? 'var(--q-plain)' : `var(--q-${order.indexOf(a) + 1})`;
-            const term = isStage && latest ? this.stageTerm(latest) : null;
-            const runs = this.answerRuns(got);
-            const notes = [
-                q.every > 1 ? `every ${q.every} timepoints` : '',
-                q.active === false ? 'no longer asked' : '',
-                q.paused ? `paused (${String(q.paused).replace(/_/g, ' ')})` : '',
-            ].filter(Boolean);
-            const tip = r => `${r.n === 1 ? `t${r.first.timepoint}` : `t${r.first.timepoint}–t${r.last.timepoint}`} · ${say(r.answer)}${isStage && this.stageTerm(r.answer) ? ` · ${this.stageTerm(r.answer)}` : ''}`;
-            return `
-            <div class="q-strip${q.active === false ? ' is-past' : ''}" data-embryo="${esc(e.embryo_id)}" data-q="${esc(q.name)}">
-                <div class="q-head">
-                    <span class="q-label">${esc(q.asked || q.label || q.name)}</span>
-                    ${latest != null
-                        ? `<span class="q-answer" title="${esc(say(latest))}">${esc(say(latest))}</span>${last ? `<span class="q-stable" title="${q.stable_for} reading${q.stable_for === 1 ? '' : 's'} in a row gave this answer">×${esc(q.stable_for)}</span>` : ''}`
-                        : '<span class="q-answer is-none">no answer yet</span>'}
-                    ${notes.map(n => `<span class="q-note">${esc(n)}</span>`).join('')}
-                    <span class="q-at" hidden></span>
-                </div>
-                ${got.length ? `
-                <div class="q-bar">
-                    <div class="stage-bar${changes ? ' is-changes' : ''}">
-                        ${runs.map(r => `<span style="background:${colour(r.answer)};flex-grow:${r.n}" title="${esc(tip(r))}"></span>`).join('')}
-                    </div>
-                    <i class="q-mark" hidden></i>
-                </div>
-                <div class="stage-bar-key"><span>t${esc(got[0].timepoint)} ${esc(say(got[0].answer))}</span>${changes ? `<span>${runs.length - 1} change${runs.length === 2 ? '' : 's'}</span>` : ''}<span>${esc(say(last.answer))} t${esc(last.timepoint)}</span></div>` : ''}
-                ${term ? `<div class="stage-ontology">${esc(say(latest))} · <a href="https://wormbase.org/species/all/life_stage/${encodeURIComponent(term)}" target="_blank" rel="noopener" title="WormBase life stage">${esc(term)}</a></div>` : ''}
-            </div>`;
-        }).join('');
-    },
-
-    // The strips answer to the page's scrubber: each is marked at the moment
-    // chosen and says what it read there (its newest reading at or before it).
-    markStrips(t) {
-        const embryos = (this.currentSession && this.currentSession.embryos) || [];
-        document.querySelectorAll('.q-strip[data-q]').forEach(el => {
-            const e = embryos.find(x => x.embryo_id === el.dataset.embryo);
-            const q = e && (e.questions || []).find(x => x.name === el.dataset.q);
-            const at = el.querySelector('.q-at'), mark = el.querySelector('.q-mark');
-            if (!q || !at) return;
-            const got = (q.readings || []).filter(r => r.answer != null);
-            let i = -1;
-            if (t != null) got.forEach((r, k) => { if (r.timepoint <= t) i = k; });
-            at.hidden = t == null || !got.length;
-            at.textContent = i < 0 ? `t${t}: not read yet` : `t${got[i].timepoint}: ${this.answerText(q, got[i].answer)}`;
-            if (mark) {
-                mark.hidden = i < 0;
-                mark.style.left = `${((i + 0.5) / got.length) * 100}%`;
-            }
-        });
-    },
-
     // Put the page's scrubber at a timepoint (a one-off question's, say).
     scrubTo(t) {
         const input = document.getElementById('session-scrub-in');
@@ -1673,47 +1572,14 @@ const ReviewApp = {
         input.oninput();
     },
 
-    // What perception was asked about this embryo, newest first, at three
-    // depths: the answer (the line), what it rests on (opened), and what was
-    // looked at to get there (opened again). It draws the record's fields and
-    // knows nothing of the question, so any question shows the same way.
+    // What perception was asked about this embryo once, drawn as every
+    // reading is (readings.js). With a scrubber on the page, a question's
+    // timepoint is a way to its moment.
     investigations(e) {
-        const asked = (e.investigations || []).slice().reverse();
+        const asked = e.investigations || [];
         if (!asked.length) return '';
-        const esc = v => this.escapeHtml(String(v ?? ''));
-        // With a scrubber on the page, a question's timepoint is a way to it.
         const scrubs = (e.projection_timepoints || []).length > 1;
-        return `<div class="asked">${asked.map(r => {
-            const tr = r.trace || {}; const looks = r.looks || [];
-            const cost = [
-                `${looks.length} look${looks.length === 1 ? '' : 's'}`,
-                tr.cost_usd != null ? `$${Number(tr.cost_usd).toFixed(3)}` : '',
-                tr.latency_s != null ? `${Math.round(tr.latency_s)} s` : '',
-                tr.model || '',
-            ].filter(Boolean).join(' · ');
-            const action = (r.details || {}).action;
-            return `
-            <details class="asked-one">
-                <summary title="${esc(r.asked)}">${scrubs && r.timepoint != null
-                    ? `<button type="button" class="asked-t" title="Put the pictures at t${esc(r.timepoint)}" onclick="event.preventDefault(); ReviewApp.scrubTo(${Number(r.timepoint)})">t${esc(r.timepoint)}</button>`
-                    : `<span class="asked-t">t${esc(r.timepoint)}</span>`}<span class="asked-answer">${esc(String(r.answer || 'no answer').replace(/_/g, ' '))}</span></summary>
-                <div class="asked-body">
-                    <div class="asked-q">${esc(r.asked)}${r.asked_at ? ` <span class="asked-when">${esc(this.formatDateTime(r.asked_at))}</span>` : ''}</div>
-                    ${action ? `<div class="asked-action">What follows: ${esc(action)}</div>` : ''}
-                    ${r.reasoning ? `<p>${esc(r.reasoning)}</p>` : ''}
-                    ${(r.evidence || []).length ? `<ul>${r.evidence.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-                    <details class="asked-looks">
-                        <summary>${esc(cost)}</summary>
-                        ${looks.map(l => `
-                        <div class="asked-look${l.error ? ' is-error' : ''}">
-                            <code>${esc(l.tool)}(${esc(Object.entries(l.input || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', '))})</code>
-                            ${l.why ? `<div class="asked-why">${esc(l.why)}</div>` : ''}
-                            <pre>${esc(l.error || l.saw)}</pre>
-                        </div>`).join('')}
-                    </details>
-                </div>
-            </details>`;
-        }).join('')}</div>`;
+        return `<div class="asked">${Readings.asked(asked, scrubs ? 'ReviewApp.scrubTo' : null)}</div>`;
     },
 
     dose(e) {
@@ -1924,7 +1790,7 @@ const ReviewApp = {
                         <div class="embryo-details">
                             <div class="embryo-meta">${e.timepoints || 0} timepoint${(e.timepoints || 0) === 1 ? '' : 's'}${e.strain ? ` · ${this.escapeHtml(e.strain)}` : ''}${e.position && e.position.x != null ? ` · <span class="embryo-pos" title="Stage position">${Number(e.position.x).toFixed(0)}, ${Number(e.position.y).toFixed(0)}</span>` : ''}</div>
                         </div>
-                        ${this.questionStrips(e)}
+                        ${Readings.strips(e, this.currentSession.stage_ontology)}
                         ${this.investigations(e)}
                         ${this.dose(e)}
                     </div>`;
