@@ -98,7 +98,11 @@ and that changes — read it rather than trusting a list here. What stays true:
 (`uv tool install rust-just` once). `just dev` is the UI with no hardware, no
 Anthropic key and no login, on `http://localhost:8080`; `just seed` gives it a
 session to show; `just sim` and `just sim-app` are the simulated rig above;
-`just check` is what a pull request is checked for. Every recipe uses
+`just check` is what a pull request is checked for; `just eval` runs the agent's
+scenario evals (`gently/eval/agent_scenarios.py`: live model calls on the
+simulated rig, a few dollars, never in CI; a change to the system prompt, a
+tool description or the model is measured by running it before and after and
+`just eval --diff`). Every recipe uses
 `uv run --no-sync` and a storage root of its own (`~/.gently-dev`, or
 `GENTLY_DEV_STORAGE`), so none of them touches the environment's extras or the
 rig's data.

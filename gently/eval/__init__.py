@@ -12,7 +12,10 @@ hardware. The three layers:
                  never touch hardware. Diff their decision logs to
                  compare architectures.
 
-See docs/EVAL.md (TODO) for usage.
+Those test the orchestrator. The chat agent is tested by `agent_eval` (the
+runner; `just eval`) and `agent_scenarios` (the scenarios): scripted
+conversations against the real agent loop on the simulated rig, graded on what
+happened to the world.
 """
 
 from .candidates import ReactiveCandidate

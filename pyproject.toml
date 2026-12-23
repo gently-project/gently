@@ -185,6 +185,9 @@ exclude = ["tests*", "benchmarks*", "scripts*", "examples*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = [
+    "agent_eval: the live scenario evals; they call the model and need GENTLY_RUN_AGENT_EVAL=1",
+]
 
 [tool.ruff]
 line-length = 100
