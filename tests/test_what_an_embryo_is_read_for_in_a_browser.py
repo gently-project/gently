@@ -560,6 +560,9 @@ def test_a_built_in_question_is_ticked_onto_two_embryos_at_once(page, app):
     assert acq.locator("input[data-q]").evaluate_all(
         "els => els.filter(e => e.indeterminate).map(e => e.dataset.q)"
     ) == ["stage", "reporter_signal"]
+    # The run's rows say what each embryo is read for, as the roster's do.
+    run = page.locator('#op-runspine [data-run-id="e02"] .rp-reads')
+    assert run.inner_text() == "reporter signal"
     _shot(page, "read-for-acquisition")
 
 
@@ -734,7 +737,28 @@ def test_a_reporters_word_is_never_shown_as_a_stage(page, app):
     strip.first.wait_for(timeout=10_000)
     assert strip.locator(".q-label").all_inner_texts() == ["Reporter signal"]
     assert strip.locator(".q-answer").inner_text() == "lit up saturating"
+    # The timeline's dots and the timepoint's own verdict: the answer with its
+    # question, in the question's palette, not on the stage's ramp.
+    dots = page.locator("#reasoning-panel .eval-dot")
+    assert dots.count() == 12
+    assert dots.last.get_attribute("title") == "t11 · Reporter signal: lit up saturating"
+    assert "stage-" not in (dots.last.get_attribute("class") or "")
+    assert "var(--q-" in dots.last.locator(".eval-dot-swatch").get_attribute("style")
+    verdict = page.locator("#reasoning-panel .verdict-stage")
+    assert verdict.text_content() == "Reporter signal: lit up saturating"
+    assert "var(--q-" in verdict.get_attribute("style")
     _shot(page, "embryo-panel-reporter")
+    # A staged embryo keeps the ramp, and nowhere is perception's own
+    # confidence said: the seeded predictions each carry one.
+    tile("e01").click()
+    staged = page.locator("#reasoning-panel .verdict-stage")
+    staged.filter(has_text="Hatching").wait_for(timeout=10_000)
+    assert "stage-hatching" in page.locator("#reasoning-panel .eval-dot").last.get_attribute(
+        "class"
+    )
+    said = page.locator("#reasoning-panel").inner_text().lower()
+    assert "confidence" not in said and "%" not in said
+    _shot(page, "embryo-panel-staged")
     # The table: the stage column says the same, and a staged embryo its stage.
     page.locator('#view-switcher button.view-btn[data-view="board"]').click()
     row = page.locator('.board-row[data-embryo-id="e02"] .board-col-stage')
@@ -745,9 +769,51 @@ def test_a_reporters_word_is_never_shown_as_a_stage(page, app):
     page.locator('#view-switcher button.view-btn[data-view="vitals"]').click()
     vitals = page.locator('.vitals-strip[data-embryo-id="e02"]')
     assert vitals.locator(".vitals-stage").inner_text() == "Reporter signal: lit up saturating ×2"
+    # Where the confidence word was: how long the stage has held, or nothing.
+    assert vitals.locator(".vitals-conf").count() == 0
+    held = page.locator('.vitals-strip[data-embryo-id="e01"] .vitals-conf').inner_text()
+    assert held.startswith("×") and held[1:].isdigit()
+    words = page.locator("#embryos-tab, #tab-embryos, main").first.inner_text().lower()
+    assert "high" not in words.split() and "medium" not in words.split()
+    _shot(page, "embryo-vitals")
     # Its answers are not points on the chart of stages.
     assert vitals.locator(".vitals-point").count() == 0
     assert page.locator('.vitals-strip[data-embryo-id="e01"] .vitals-point').count() == 12
+
+
+def test_the_budget_running_out_shows_as_paused_at_once(page, app):
+    panel, _row = _read_for(page, app, pane="acquire", host="#op-readfor")
+    _pick(panel, "e03")
+    assert panel.locator(".rf-asked.is-paused").count() == 0
+
+    # What the app's embryo list says once the run has paused them (the
+    # orchestrator marks every embryo when the budget is spent).
+    def paused(route):
+        got = route.fetch().json()
+        for e in got["embryos"]:
+            for q in e["questions"]:
+                if q["custom"]:
+                    q["paused"] = "budget"
+        route.fulfill(json=got)
+
+    page.route("**/api/embryos/current", paused)
+    page.evaluate(
+        "e => ClientEventBus.emit('QUESTION_BUDGET_SPENT', e)",
+        {"spent_usd": 1.0, "budget_usd": 1.0, "message": "Custom standing questions are paused"},
+    )
+    asked = panel.locator(".rf-asked.is-paused")
+    asked.wait_for(timeout=10_000)
+    assert "paused (budget)" in asked.locator(".rf-meta").inner_text()
+    _shot(page, "read-for-paused")
+    page.locator('nav button[data-tab="embryos"]').click()
+    line = page.locator('.embryo-tile[data-embryo-id="e03"] .tile-answer')
+    assert line.inner_text().endswith("· paused (budget)")
+    # The stage is not paid for from that budget.
+    assert page.locator('.embryo-tile[data-embryo-id="e01"] .tile-answer.is-paused').count() == 0
+    page.locator('.embryo-tile[data-embryo-id="e03"]').click()
+    notes = page.locator(f'#embryo-readings .q-strip[data-q="{questions.slug(WATCHED)}"] .q-note')
+    notes.first.wait_for(timeout=10_000)
+    assert "paused (budget)" in notes.all_inner_texts()
 
 
 # ---- a question put once, and a rule that only watches ------------------------
@@ -809,3 +875,15 @@ def test_a_rule_that_only_watches_says_what_it_would_have_done(page, app):
     assert row.locator(".event-would-have").inner_text() == (
         "would have changed the interval from 120 s to 60 s · watch only, nothing changed"
     )
+    # A reading's row in the log: everything of it but perception's own confidence.
+    page.evaluate(
+        "d => addEventToTable({event_type: 'DETECTOR_EVALUATED', source: 'perception',"
+        " timestamp: new Date().toISOString(), data: d})",
+        {**_reading("e01", "stage", "comma", 2), "confidence": 0.87, "stated_confidence": 0.87},
+    )
+    reading = page.locator("#events-tbody tr").first
+    assert "question" in reading.text_content() and "confidence" not in reading.text_content()
+    # (The log is on another tab: the row is opened without being seen.)
+    reading.dispatch_event("click")
+    assert "stable_for" in reading.locator("pre").text_content()
+    assert "confidence" not in reading.locator("pre").text_content()

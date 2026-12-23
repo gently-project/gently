@@ -2391,6 +2391,7 @@ body.ux-v2 .app-main:has(> #devices-content.active) > .v2-strip { display: none;
 
 /* What a row's embryo is read for, short (panels/roster.js, reads). */
 .rp-reads { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--op-ink-dim); }
+.op-acq-table .op-runrow .rp-reads { grid-column: 2 / -1; }
 .rp-trow .rp-reads { grid-column: 2 / -1; margin-top: -3px; padding-bottom: 3px; }
 
 /* A row of the table (panels/roster.js, tableRow). */

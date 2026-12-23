@@ -619,6 +619,7 @@ async def test_custom_questions_stop_when_the_runs_budget_is_spent(store, monkey
     model = _Scripted("yes", "yes", "yes")
     orch, embryo = _run(store, stager=_Stager(*["comma"] * 4), model=model, monkeypatch=monkeypatch)
     _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+    orch.experiment.add_embryo("embryo_2", {"x": 1.0, "y": 0.0})
     orch.set_question_budget(0.001)
     said, stop = _events(EventType.QUESTION_BUDGET_SPENT)
 
@@ -630,6 +631,8 @@ async def test_custom_questions_stop_when_the_runs_budget_is_spent(store, monkey
     assert said[0]["budget_usd"] == 0.001 and "paused" in said[0]["message"]
     asked = {q["name"]: q["paused"] for q in embryo.to_dict()["questions"]}
     assert asked == {"stage": None, "is_it_twitching": "budget"}
+    # the budget is the run's: an embryo whose volume has not come round says so too
+    assert orch.experiment.embryos["embryo_2"].questions_paused == "budget"
     # the stage is not paid for from it
     assert len(store.get_predictions(SID, "embryo_1")) == 3
 

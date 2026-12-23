@@ -894,8 +894,17 @@ class TimelapseOrchestrator:
         """The run's budget for custom questions is spent: mark this embryo's
         as paused, and say so once for the run, on the event bus and so on the
         timeline. Never silently."""
-        if embryo_state.questions_paused != "budget":
-            embryo_state.questions_paused = "budget"
+        # The budget is the run's: every embryo's are paused from this moment,
+        # and each list of them says so, not one embryo at a time as its next
+        # volume comes round.
+        late = [
+            e
+            for e in (embryo_state, *self.experiment.embryos.values())
+            if e.questions_paused != "budget"
+        ]
+        for e in late:
+            e.questions_paused = "budget"
+        if late:
             self.experiment.notify_embryos_changed()
         if self._question_budget_announced:
             return

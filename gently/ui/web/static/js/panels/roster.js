@@ -431,7 +431,7 @@ const RosterPanel = (() => {
         };
     }
 
-    return { mount, unmount, render, ACTIONS };
+    return { mount, unmount, render, reads, ACTIONS };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = RosterPanel;

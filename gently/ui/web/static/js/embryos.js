@@ -72,7 +72,7 @@ const EmbryosManager = {
     expandedRanges: {},  // range key -> true/false
 
     // Filter state for detection panel
-    detectionFilter: 'all',  // 'all', 'detections', 'high-confidence'
+    detectionFilter: 'all',
 
     // Number of items to show in expanded ranges (high number = show all)
     rangeLoadLimit: 500,
@@ -133,17 +133,6 @@ const EmbryosManager = {
 
     countdownInterval: null,
     storageKey: 'gently-tasks-state',
-
-    // Helper to normalize confidence values (handles both numeric 0.95 and string "high")
-    normalizeConfidence(confidence) {
-        if (typeof confidence === 'number') {
-            return confidence >= 0.8 ? 'high' : confidence >= 0.5 ? 'medium' : 'low';
-        }
-        if (typeof confidence === 'string') {
-            return confidence.toLowerCase();
-        }
-        return 'unknown';
-    },
 
     init() {
         // Load dashboard config from localStorage
@@ -218,6 +207,12 @@ const EmbryosManager = {
             if (this.currentView === 'default') this.renderEmbryoCards();
             this.loadReadings();
         });
+        // The run's budget for questions ran out: what is paused comes with the
+        // embryo list, read now for every page that draws from it.
+        ClientEventBus.on('QUESTION_BUDGET_SPENT', () => fetch('/api/embryos/current')
+            .then(r => r.json())
+            .then(d => ClientEventBus.emit('EMBRYOS_UPDATE', { embryos: d.embryos || [] }))
+            .catch(() => {}));
         // The brightfield overview channel: a frame of the whole field, per round.
         ClientEventBus.on('IMAGE_ACQUIRED', (data) => this.handleBfFrame(data));
         // A run that started before this page did has frames on disk already.
@@ -664,7 +659,6 @@ const EmbryosManager = {
             const latest = reasoning[reasoning.length - 1];
             const overtime = latest.temporal_analysis?.overtime_ratio;
             if (overtime && overtime > warnThreshold) return 'warning';
-            if (this.normalizeConfidence(latest.confidence) === 'low') return 'warning';
         }
 
         return 'normal';
@@ -751,7 +745,7 @@ const EmbryosManager = {
         const pace = align ? this._formatPace(align) : { text: '—', className: '' };
         const eta = align ? this._formatEta(align) : '—';
 
-        const sparklineSvg = cols.includes('sparkline') ? this._renderBoardSparkline(reasoning) : '';
+        const sparklineSvg = cols.includes('sparkline') ? this._renderBoardSparkline(reasoning.filter(r => this.stageOf(r))) : '';
 
         const arrested = latest?.temporal_analysis?.is_potentially_arrested;
         const slow = overtime && overtime > (this.dashboardConfig.board.warnOvertimeRatio || 1.5);
@@ -1030,25 +1024,20 @@ const EmbryosManager = {
                 const imageUid = item.image_uid || item.projection_uid;
                 const isPending = item._pending === true;
                 const stage = item.stage || (isPending ? 'pending' : '—');
-                const thumbColor = isPending
-                    ? 'var(--text-muted)'
-                    : (stageColor(stage));
-                const confNorm = isPending
-                    ? 'analyzing…'
-                    : this.normalizeConfidence(item.confidence);
+                const thumbColor = isPending ? 'var(--text-muted)' : this.rowColor(embryo.embryoId, item);
                 // Under a frame, the word; in its title, the question it answers.
                 const stageLabel = isPending ? '…' : (this.stageOf(item) ? this.formatStageName(stage) : this.escapeHtml(String(stage).replace(/_/g, ' ')));
                 const cellSays = isPending ? '…' : (this.escapeHtml(this.rowSays(embryo.embryoId, item)) || '—');
                 const cellClass = `filmstrip-cell${isPending ? ' pending' : ''}`;
 
-                html += `<div class="${cellClass}" data-embryo-id="${embryo.embryoId}" data-timepoint="${item.timepoint}" title="T${item.timepoint} — ${cellSays} — ${confNorm}">`;
+                html += `<div class="${cellClass}" data-embryo-id="${embryo.embryoId}" data-timepoint="${item.timepoint}" title="T${item.timepoint} — ${isPending ? 'analyzing…' : cellSays}">`;
                 if (imageUid) {
                     html += `<img class="filmstrip-thumb" src="/api/images/${imageUid}/png?size=${thumbSize * 2}" loading="lazy" width="${thumbSize}" height="${thumbSize}" style="border-color:${thumbColor}"/>`;
                 } else {
                     html += `<div class="filmstrip-placeholder" style="width:${thumbSize}px;height:${thumbSize}px;border-color:${thumbColor}">T${item.timepoint}</div>`;
                 }
                 if (config.showStageLabels) {
-                    html += `<span class="filmstrip-stage-label" style="color:${stageColor(stage)}">${stageLabel}</span>`;
+                    html += `<span class="filmstrip-stage-label" style="color:${thumbColor}">${stageLabel}</span>`;
                 }
                 html += `</div>`;
             }
@@ -1214,7 +1203,9 @@ const EmbryosManager = {
         const latest = sorted.length > 0 ? sorted[sorted.length - 1] : null;
         const says = this.glance(embryo);
         const currentStage = says.stage || '—';
-        const conf = latest ? this.normalizeConfidence(latest.confidence) : 'unknown';
+        // How many readings in a row gave the stage (a labelled answer says its own).
+        const held = { ...((this._readFor[embryo.embryoId] || {}).answers || {}), ...(embryo.answers || {}) }.stage;
+        const stable = says.stage && held && held.stable_for ? `×${held.stable_for}` : '';
         const overtime = latest?.temporal_analysis?.overtime_ratio;
         const rate = overtime ? (1 / overtime).toFixed(1) + 'x' : '—';
         const arrested = latest?.temporal_analysis?.is_potentially_arrested;
@@ -1318,7 +1309,7 @@ const EmbryosManager = {
                 <div class="vitals-info">
                     <span class="vitals-name">${shortName}</span>
                     <span class="vitals-stage" style="color:${stageColor(currentStage)}">${this.escapeHtml(says.text)}</span>
-                    <span class="vitals-conf">${conf}</span>
+                    ${stable ? `<span class="vitals-conf" title="Readings in a row that gave this stage">${stable}</span>` : ''}
                     <span class="vitals-rate">${rate}</span>
                     <span class="vitals-eta">${eta}</span>
                     ${statusBadge}
@@ -2205,6 +2196,20 @@ const EmbryosManager = {
         return `${label}: ${String(r.stage).replace(/_/g, ' ')}`;
     },
 
+    // A row's colour: the stage's ramp for a stage; any other question's
+    // answer in the palette its strip uses (--q-1 to --q-6, review.css), in
+    // the order of the question's fixed answers, or of first appearance.
+    rowColor(embryoId, r) {
+        if (!r || !r.stage) return '#8b949e';
+        if (this.stageOf(r)) return stageColor(r.stage);
+        const q = ((this._readFor[embryoId] || {}).questions || []).find(x => x.name === r.question);
+        const seen = (this.detectionReasoning[embryoId] || [])
+            .filter(x => x.stage && x.question === r.question && x.detector_name === r.detector_name)
+            .sort((a, b) => (a.timepoint ?? 0) - (b.timepoint ?? 0)).map(x => x.stage);
+        const order = [...new Set([...((q && q.choices) || []), ...seen])];
+        return order.length > 6 ? 'var(--q-plain)' : `var(--q-${order.indexOf(r.stage) + 1})`;
+    },
+
     // What a view with room for one thing says of an embryo: its stage when
     // the stage question has an answer, otherwise its first answer, labelled.
     glance(embryo) {
@@ -2238,6 +2243,9 @@ const EmbryosManager = {
             }
             const box = at();
             if (!box) return;
+            // The live list knows a pause the moment it happens.
+            const live = (this._readFor[eid] || {}).questions || [];
+            (got.questions || []).forEach(q => { q.paused = q.paused || (live.find(x => x.name === q.name) || {}).paused; });
             const was = Readings.opened(box);
             const asked = got.investigations || [];
             box.innerHTML = `
@@ -2448,13 +2456,6 @@ const EmbryosManager = {
         // Calculate statistics
         const totalEvaluations = reasoning.length;
         const positiveDetections = reasoning.filter(r => r.detected);
-        // Handle both numeric confidence (perception: 0.95) and string confidence (legacy: "high")
-        const highConfidence = reasoning.filter(r => {
-            if (typeof r.confidence === 'number') return r.confidence >= 0.8;
-            if (typeof r.confidence === 'string') return r.confidence.toLowerCase() === 'high';
-            return false;
-        });
-
         // Check if this is perception data (has stage field)
         const isPerceptionData = reasoning.some(r => this.stageOf(r));
         const says = this.glance(embryo);
@@ -2596,6 +2597,7 @@ const EmbryosManager = {
                 stage: c && !c._pending ? c.stage : null,
                 detector: c && !c._pending ? c.detector_name : null,
                 caption: c && !c._pending ? this.rowSays(embryoId, c) : '',
+                colour: c && !c._pending && c.stage ? this.rowColor(embryoId, c) : null,
             });
         }
         return out;
@@ -2606,16 +2608,19 @@ const EmbryosManager = {
         if (!document.getElementById('embryo-stage')) return;
         if (!this._embryoStage) this._embryoStage = createOverviewStage();
         if (fresh) this._embryoStage.reset();
-        const color = s => (typeof stageColor === 'function') ? stageColor(s) : '#8b949e';
         this._embryoStage.mount('embryo-stage', {
             frames: () => this._embryoFrames(embryoId),
             label: `${embryoId.replace(/embryo_?/i, 'E')} projections`,
             tools: { corrected: false, compare: true, references: false, reveal: false, fields: false },
-            color: f => (f.stage ? color(f.stage) : null),
+            // The bar is a canvas: a palette colour is read off the page for it.
+            color: f => {
+                const v = /^var\((--[\w-]+)\)$/.exec(f.colour || '');
+                return v ? getComputedStyle(document.documentElement).getPropertyValue(v[1]).trim() : f.colour;
+            },
             meta: (f, i, all) => [
                 `<span class="ov-now">${f.when ? `<b>${this.formatTime(f.when)}</b> · ` : ''}t<b>${f.frame}</b>/${all.length}</span>`,
                 f.stage
-                    ? `<span><i class="tile-swatch" style="background:${color(f.stage)}" aria-hidden="true"></i> ${this.escapeHtml(f.caption)}</span>`
+                    ? `<span><i class="tile-swatch" style="background:${f.colour}" aria-hidden="true"></i> ${this.escapeHtml(f.caption)}</span>`
                     : '<span>no call yet</span>',
                 f.detector && f.detector !== 'perception' ? `<span>${this.escapeHtml(this.formatDetectorName(f.detector))}</span>` : '',
             ].filter(Boolean).join(''),
@@ -2949,17 +2954,6 @@ const EmbryosManager = {
             `;
         }
 
-        // Format confidence display. Hide entirely when the detector
-        // doesn't emit a probabilistic confidence (e.g. dopaminergic_signal
-        // returns structured intensity/structure findings instead) — the
-        // string "Unknown confidence" was actively confusing.
-        const hasNumericConf = typeof item.confidence === 'number';
-        const hasTextConf = typeof item.confidence === 'string' && item.confidence.trim() !== '';
-        const confHtml = hasNumericConf
-            ? `<span class="verdict-confidence">${Math.round(item.confidence * 100)}% confidence</span>`
-            : hasTextConf
-                ? `<span class="verdict-confidence">${item.confidence}</span>`
-                : '';
 
         return `
             <div class="detail-panel-header">
@@ -2983,8 +2977,7 @@ const EmbryosManager = {
                         ${imageHtml}
                     </div>
                     <div class="detail-verdict ${item.detected ? 'detected' : ''}">
-                        <span class="verdict-stage">${item.stage ? this.formatStageName(item.stage) : (item.detected ? 'DETECTED' : 'Not detected')}</span>
-                        ${confHtml}
+                        <span class="verdict-stage"${item.stage && !this.stageOf(item) ? ` style="color:${this.rowColor(this.selectedEmbryoId, item)}"` : ''}>${item.stage ? this.escapeHtml(this.rowSays(this.selectedEmbryoId, item)) : (item.detected ? 'DETECTED' : 'Not detected')}</span>
                         ${transitionalHtml}
                     </div>
                     ${detectorFindingsHtml}
@@ -3420,7 +3413,6 @@ const EmbryosManager = {
             if (!timepoints[tp]) {
                 timepoints[tp] = {
                     detected: false,
-                    confidence: 'low',
                     type: 'detection',
                     stage: null,
                     is_hatching: false
@@ -3431,24 +3423,10 @@ const EmbryosManager = {
             }
             if (r.stage) {
                 timepoints[tp].stage = r.stage;
+                timepoints[tp].row = r;
             }
             if (r.is_hatching) {
                 timepoints[tp].is_hatching = true;
-            }
-            // Keep highest confidence - handle both numeric (0.95) and string ("high") values
-            const confOrder = { 'high': 3, 'medium': 2, 'low': 1 };
-            const existingConf = confOrder[timepoints[tp].confidence] || 0;
-            let newConfLevel;
-            if (typeof r.confidence === 'number') {
-                newConfLevel = r.confidence >= 0.8 ? 'high' : r.confidence >= 0.5 ? 'medium' : 'low';
-            } else if (typeof r.confidence === 'string') {
-                newConfLevel = r.confidence.toLowerCase();
-            } else {
-                newConfLevel = 'low';
-            }
-            const newConf = confOrder[newConfLevel] || 0;
-            if (newConf > existingConf) {
-                timepoints[tp].confidence = newConfLevel;
             }
         });
 
@@ -3485,11 +3463,13 @@ const EmbryosManager = {
 
             // For perception data, use stage-based coloring
             if (isPerceptionData && stage) {
-                const stageClass = `stage-${this._sk(stage)}`;
-                const colour = (typeof stageColor === 'function') ? stageColor(stage) : '#8b949e';
-                const title = isHatching
+                // A stage on its ramp; any other question's answer in its own palette, with its question.
+                const staged = this.stageOf(data.row);
+                const stageClass = staged ? `stage-${this._sk(stage)}` : '';
+                const colour = this.rowColor(this.selectedEmbryoId, data.row);
+                const title = this.escapeHtml(isHatching
                     ? `t${tp} · hatching`
-                    : `t${tp} · ${this.formatStageName(stage).toLowerCase()}`;
+                    : `t${tp} · ${staged ? this.formatStageName(stage).toLowerCase() : this.rowSays(this.selectedEmbryoId, data.row)}`);
 
                 const detectorName = detectionEvents.find(r => r.timepoint === tp)?.detector_name || 'perception';
                 return `<button type="button" class="eval-dot ${stageClass} ${isHatching ? 'hatching' : ''}"
@@ -3503,11 +3483,10 @@ const EmbryosManager = {
 
             // Legacy detection behavior
             const isPositive = data.detected;
-            const confClass = data.confidence || 'low';
-            const className = isPositive ? 'positive' : confClass;
+            const className = isPositive ? 'positive' : '';
             const title = isPositive
                 ? `T${tp}: DETECTED`
-                : `T${tp}: Not detected (${data.confidence})`;
+                : `T${tp}: Not detected`;
 
             const detectorName = detectionEvents.find(r => r.timepoint === tp)?.detector_name || '';
             return `<div class="eval-dot ${className}"
@@ -3567,7 +3546,6 @@ const EmbryosManager = {
         `;
     },
 
-    // Render context showing confidence trend leading up to a positive detection
     toggleTraceContent(contentId) {
         const container = document.getElementById(contentId);
         if (!container) return;
@@ -3595,10 +3573,6 @@ const EmbryosManager = {
             const stageMatch = jsonContent.match(/"stage"\s*:\s*"([^"]+)"/);
             if (stageMatch) {
                 return `**Classification: ${stageMatch[1]}**`;
-            }
-            const confMatch = jsonContent.match(/"confidence"\s*:\s*([\d.]+)/);
-            if (confMatch) {
-                return `[Confidence: ${Math.round(parseFloat(confMatch[1]) * 100)}%]`;
             }
             return null;
         };
@@ -3953,7 +3927,7 @@ const EmbryosManager = {
             return {
                 uid: uid,
                 base64_png: null,  // Will be loaded via src
-                data_type: item.stage ? `Stage: ${this.formatStageName(item.stage)}` : 'Volume Projection',
+                data_type: item.stage ? (this.stageOf(item) ? `Stage: ${this.formatStageName(item.stage)}` : this.rowSays(embryoId, item)) : 'Volume Projection',
                 metadata: {
                     embryo_id: embryoId,
                     timepoint: item.timepoint,
