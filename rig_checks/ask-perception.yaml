@@ -1,0 +1,30 @@
+feature: The agent can put a question about an embryo's images to perception
+pr: [399]
+essence: >-
+  The live check used synthetic ellipsoids. Whether perception's tools find
+  and measure a real embryo in a real diSPIM volume, in micrometres from the
+  recorded voxel size, has not been seen.
+needs:
+  rig: A session with at least six timepoints of a real embryo. No run needs to be going. The agent on.
+  time: 5 minutes; about $0.10 of model calls
+  risk: None. It reads stored volumes.
+checks:
+  - id: a-real-embryo-is-measured
+    do: Type the ask sentence about an embryo you can see in its projections. Measure the embryo's length yourself in the viewer.
+    ask: Ask perception how long embryo 1 is, and how far it is from the edge of the field at the last timepoint.
+    expect: >-
+      An answer in micrometres within about 10 % of your own measurement (a
+      C. elegans embryo is roughly 50 µm long), with the evidence it used.
+    where: The newest line of embryos/<id>/investigations.jsonl (answer, evidence, each look, cost).
+  - id: why-blank-on-a-real-blank
+    do: Find a timepoint where an embryo's frame looks empty (hatched, drifted or dim), or move one out of the field and take a volume. Type the ask sentence.
+    ask: Embryo 2 looks blank at the last timepoint. Ask perception why.
+    expect: >-
+      The cause it names (dim, drifted, hatched, never there, failed
+      exposure) is the one you know to be true. Record the cause it gave if
+      it is not.
+    where: embryos/<id>/investigations.jsonl.
+  - id: asking-during-a-run
+    do: During a volume run, type the first check's ask sentence again.
+    expect: The answer comes back and the run's next round starts on time with all its volumes.
+    where: acquired_at across the timepoints' .meta.yaml files, for a late or missing round.

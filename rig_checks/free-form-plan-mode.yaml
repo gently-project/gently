@@ -1,0 +1,29 @@
+feature: A plan is prose plus imaging specs the Operate pane runs as written
+pr: [395]
+awaits_pr: 395
+essence: >-
+  A spec is refused or accepted against the rig's own device limits, and its
+  laser preset is handed to the controller by name. Both were checked against
+  a table in the code, not against what this rig's limits and controller hold.
+needs:
+  rig: Two calibrated embryos. Lasers on. The agent on, in plan mode.
+  time: 15 minutes
+  risk: Two timepoints of light on two embryos.
+checks:
+  - id: a-written-spec-runs-as-written
+    do: |-
+      1. Type the ask sentence in plan mode.
+      2. Plans > the project > the item > Set up on Devices. Read the pane against the spec.
+      3. Press Start.
+    ask: Plan a run of two embryos on both sides, 488 only at 3 %, 30 slices, every 2 minutes, 2 timepoints.
+    expect: >-
+      Every field of the spec is on the pane (cadence, sides, slices,
+      exposure, preset, power, ending). The run starts, so the controller
+      knew the preset by the name the spec gave it, and the volumes have 30
+      slices from both sides.
+    where: A 502 naming the laser preset in the toast and the gently log; the volumes' .meta.yaml.
+  - id: a-spec-past-the-rigs-limits-is-refused
+    do: Read a laser line's upper bound in Settings > Microscope > Device limits. Type the ask sentence with a power above it.
+    ask: Plan one volume of embryo 1 with 488 at <a power above the bound> %.
+    expect: The agent reports the spec was refused, naming the line and the rig's bound, and writes no spec with that power.
+    where: The project's plan on the Projects page.

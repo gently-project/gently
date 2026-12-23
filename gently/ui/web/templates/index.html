@@ -1683,6 +1683,15 @@
             <button type="button" class="reveal-btn" data-reveal='{"what":"recordings"}' data-reveal-action="show" title="Open the folder this session's recordings are in"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span>This session's recordings</span></button></p>
         </div>
 
+        {# What this build has yet to show on the instrument. The definitions
+           are rig_checks/*.yaml in the repo, the results a file on the rig;
+           settings.js (RigChecks) draws them and records a result. #}
+        <div class="settings-block" id="settings-block-rigchecks" hidden>
+          <div class="settings-hint th-note" id="rig-checks-head">What each feature built away from
+            the microscope has yet to show on it.</div>
+          <div id="rig-checks"></div>
+        </div>
+
         <div class="settings-block" id="settings-block-history" hidden>
           <div class="settings-hint th-note" id="settings-history-file">Every change to a setting is
             kept on disk, and never deleted.</div>

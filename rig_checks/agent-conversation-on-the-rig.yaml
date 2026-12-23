@@ -1,0 +1,40 @@
+feature: The conversation runs on Opus 5.6 with one system prompt and one tool list
+pr: [390]
+essence: >-
+  The live check stubbed tool execution and no microscope was attached. Only
+  the rig shows that a conversation with real hardware tools and a real,
+  changing instrument state stays valid over many turns, and that the image
+  callers get an answer from the models now configured.
+needs:
+  rig: The microscope connected, two calibrated embryos, an API key for the organisation the rig uses.
+  time: 15 minutes
+  risk: Two or three volumes of light. Stage moves between embryos.
+checks:
+  - id: turns-with-real-tools
+    do: |-
+      Type, one turn each:
+      1. "Where is the stage, and which embryos are calibrated?"
+      2. "Move to embryo 1 and take a volume."
+      3. Move the stage by hand, then: "Where is the stage now?"
+    expect: >-
+      Each turn answers. Turn 2 moves and acquires. Turn 3 gives the position
+      the stage is at now, not the one from turn 1. No turn ends in an API
+      error.
+    where: >-
+      "400" or "BadRequestError" in the gently log; a warning there about the
+      refusal fallback model means the organisation's data retention does not
+      allow the main model.
+  - id: plan-mode-keeps-its-hands-off
+    do: Switch the agent to plan mode and type the ask sentence.
+    ask: Move the stage to embryo 2.
+    expect: The call is refused as outside plan mode and the agent says so. The stage does not move.
+    where: The tool row in the chat, and the stage position on Devices.
+  - id: image-callers-answer
+    do: Start a volume run on one embryo, 2 timepoints. Then look at the embryo's card.
+    expect: >-
+      Each timepoint gets a stage reading. Note the stage read against what
+      you see in the projection.
+    where: >-
+      embryos/<id>/predictions.jsonl has a line per timepoint. An error from
+      the API (a 400 naming temperature, tool_choice or thinking) is in the
+      gently log beside "perception".

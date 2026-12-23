@@ -1,0 +1,29 @@
+feature: The agent is told which embryos are calibrated, the stage's real limits, and when a move stopped short
+pr: [397]
+essence: >-
+  What the stage does at its real limits, and what the controller answers
+  when a move is cut short, exist only on the rig. The tests fed the tool a
+  failure by hand.
+needs:
+  rig: The stage free to travel, the XY limits set as the rig has them. One calibrated and one uncalibrated embryo. The agent on.
+  time: 10 minutes
+  risk: Stage moves toward a limit. Raise the SPIM head first if the dish allows it; no light.
+checks:
+  - id: move-stopped-short
+    do: Type the ask sentence with a position just outside the XY limits shown on Devices > Map. Watch the stage.
+    ask: Move the stage to X = <100 µm past the limit>, Y = <current Y>.
+    expect: >-
+      The stage stops at or before the limit, and the agent reports that the
+      move did not complete and where the stage is. It does not say "Moved
+      to". Note the wording of the error it was given.
+    where: The move_stage tool row in the chat, against the position on Devices.
+  - id: halt-is-reported
+    do: Ask the agent for a long move (several mm) and press HALT while the stage travels.
+    ask: Move the stage to <a position several mm away>.
+    expect: The agent reports the move stopped short and where. It takes no volume and starts nothing else on its own.
+    where: The tool row in the chat; the device layer log for the halt.
+  - id: a-legal-move-is-not-refused
+    do: Type the ask sentence with a position inside the rig's limits but outside X 2000-4000 µm or Y -1000-1000 µm, if the rig's travel allows one.
+    ask: Move the stage to <that position>. Then tell me which embryos are calibrated.
+    expect: The agent makes the move without citing a limit, and names the calibrated and the uncalibrated embryo correctly.
+    where: The agent's reply, against the Calibration tab.

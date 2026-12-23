@@ -1,0 +1,32 @@
+feature: The agent is told what the operator did since its last turn, and its hand shows on the panel it touched
+pr: [394]
+awaits_pr: 394
+essence: >-
+  The ledger was proven with a stand-in stage. On the rig a move takes real
+  time and the operator also has a physical joystick, so the rig shows
+  whether the outline holds for as long as the stage travels and which of
+  the operator's actions the agent is in fact told.
+needs:
+  rig: The microscope connected, two embryos in the session. The agent on.
+  time: 10 minutes
+  risk: Stage moves. One laser power changed on one embryo's settings; no exposure.
+checks:
+  - id: agent-hears-the-operator
+    do: |-
+      1. From the page: go to embryo 2, set embryo 1's 488 power to another value, jog the stage three times.
+      2. Move the stage with the physical joystick.
+      3. Type the ask sentence.
+    ask: What did I just do?
+    expect: >-
+      The agent lists the move, the power change with its old and new value,
+      and the jogs as one line, without calling a tool. Note whether the
+      joystick move is mentioned: the pull request does not claim it is.
+    where: The system message after your sentence in sessions/<session>/conversation.json.
+  - id: the-agents-hand-shows-while-the-stage-travels
+    do: With Devices > Scope open, type the ask sentence. Then move the stage yourself from the page.
+    ask: Move the stage to embryo 1.
+    expect: >-
+      The Stage panel is outlined and names move_stage for as long as the
+      stage is moving, then carries an "agent" chip with the time. Your own
+      move takes the chip away.
+    where: The Stage panel on Scope, against the stage position settling.

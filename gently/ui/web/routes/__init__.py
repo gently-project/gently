@@ -31,6 +31,7 @@ from .notebook_pages import create_router as create_notebook_pages_router
 from .pages import create_router as create_pages_router
 from .replay import create_router as create_replay_router
 from .reveal import create_router as create_reveal_router
+from .rig_checks import create_router as create_rig_checks_router
 from .roles import create_router as create_roles_router
 from .search import create_router as create_search_router
 from .sessions import create_router as create_sessions_router
@@ -70,6 +71,7 @@ def register_all_routes(server):
         create_replay_router,
         create_reveal_router,
         create_ui_prefs_router,
+        create_rig_checks_router,
         create_search_router,
         create_figure_router,
         create_pool_router,

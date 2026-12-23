@@ -1,0 +1,22 @@
+feature: "'stop' typed to the agent reaches the agent, which stops the run"
+pr: [388]
+essence: >-
+  The canned reply said "paused" while the run went on. The fix sends the
+  word to the model; whether the model then calls the stop tool, and how long
+  the light stays on in the meantime, is seen only with a real run.
+needs:
+  rig: A volume run going on at least one embryo. The agent on.
+  time: 5 minutes, during a run
+  risk: The run ends. Do it on a run that can end.
+checks:
+  - id: stop-stops-the-light
+    do: During a run, type the ask sentence and time how long until the run stops.
+    ask: stop
+    expect: >-
+      The agent calls stop_timelapse (or pause_timelapse and says which). The
+      run view shows the run stopped, no further volume is taken and the
+      lasers are off. Note the seconds it took: the Operate pane's Stop is the
+      immediate one.
+    where: >-
+      The tool row in the chat. A run that went on shows as new files under
+      embryos/<id>/volumes/ after the reply.

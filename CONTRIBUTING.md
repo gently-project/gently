@@ -78,6 +78,59 @@ before pushing. CI reads its Python version from `.python-version`, the same
 file `uv sync` reads, so the two cannot differ. The suite is expected to be fully green; a test that fails
 only when run with the others is a bug in the tests, not a known failure.
 
+## Rig checks
+
+Features are built against the simulated rig and the tests, and meet the
+microscope later. So a pull request that changes what the instrument does
+adds or updates a file in `rig_checks/`: the essence of what has to be seen
+on the real instrument, in a form a person at the rig, or the agent driving
+it, can carry out. One file per feature, one to four checks, never a test
+plan. A change that needs nothing from the rig gets no file; say so in the
+pull request.
+
+```yaml
+# rig_checks/<slug>.yaml
+feature: One line, as the pull request's title says it
+pr: [123]
+essence: >-
+  What only the real instrument can show, and why the simulated rig and the
+  tests cannot.
+needs:
+  rig: What must be on the rig (embryos, a strain, lasers on, nothing at all).
+  time: 10 minutes
+  risk: What it costs the sample (light dose, stage moves), or None.
+checks:
+  - id: lower-case-words
+    do: |-
+      1. The exact steps for a person in the page.
+      2. ...
+    ask: The sentence to type to the agent so that it performs the check. Optional.
+    expect: What passing looks like, observable and specific.
+    where: Where a wrong outcome shows (a log line, a file, the image).
+```
+
+Where you do not know what the hardware does, write the check as something
+to observe and note, not as a claim. `awaits_pr: 123` marks a check written
+ahead of a pull request that is still open; the pull request removes the
+line. `tests/test_rig_checks.py` fails on a file that is malformed or empty.
+
+Results are not in the repository: a result is true for one rig and one
+build. They are appended to `<storage>/config/rig_checks.jsonl` with the
+build that was running, through one function (`gently/harness/rig_checks.py`)
+with three ways in:
+
+- **Settings › Microscope › Rig checks**: the steps and expectation of each,
+  and Passed / Failed / Skipped with a note.
+- **The agent**: `list_rig_checks` and `record_rig_check`. "What still needs
+  checking on the rig?" starts it.
+- **`just rig-checks`** lists what is not yet passed;
+  `just rig-checks record <slug>/<id> failed what was seen` records one. Like
+  every recipe it reads the dev storage; at the rig, name the rig's:
+  `just rig-checks --storage D:\Gently3`.
+
+A check's state is its latest result. A pass stands across builds until the
+check's own text changes, after which it reads `recheck`.
+
 ## Versions and releases
 
 Feedback is only actionable if it names a build. Keep that true.
