@@ -33,13 +33,13 @@ def create_router(server) -> APIRouter:  # noqa: ARG001 (server not needed; regi
 
     @router.get("/api/questions")
     async def get_questions():
-        """The registered standing questions. A custom one, in the operator's
-        or the agent's own words, is not listed: it lives on its embryo."""
+        """What perception can be asked on every volume: its tasks
+        (`gently_perception.tasks.available()`), under the names and wording
+        they go by here. A custom question, in the operator's or the agent's
+        own words, is not listed: it lives on its embryo."""
+        keys = ("name", "label", "description", "choices", "source", "cost")
         return {
-            "questions": [
-                {k: q.public()[k] for k in ("name", "label", "description", "choices", "source")}
-                for q in questions.REGISTRY.values()
-            ]
+            "questions": [{k: q.public()[k] for k in keys} for q in questions.REGISTRY.values()]
         }
 
     return router

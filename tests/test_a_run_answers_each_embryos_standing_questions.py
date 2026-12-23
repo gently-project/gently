@@ -5,21 +5,20 @@ volume the run gets a reading for each one that is due, records it (a stage in
 predictions.jsonl, anything else in investigations.jsonl), emits it, and runs
 the rules on it. A reporter's answer is an answer, never a pretend stage.
 
-The store is real and on a temp dir. The models are scripted: the stage
-classifier and the reporter detector as objects that return what a test tells
-them to, a custom question through perception's real investigator with a
-scripted Anthropic client.
+The store is real and on a temp dir, and so is perception: its task runner,
+stage reader, reporter detector and investigator. Only the Anthropic client
+behind them is scripted.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from gently_perception import Perceiver
 
 import gently.organisms.celegans  # noqa: F401  (registers the worm's questions)
 from gently.app.orchestration.timelapse import TimelapseOrchestrator
@@ -42,51 +41,63 @@ VOLUME = np.random.default_rng(0).normal(100, 3, (8, 64, 96)).clip(0).astype(np.
 
 
 class _Stager:
-    """Stands in for the stage classifier: says the stages it was given."""
+    """What the stage reader's model says, volume by volume."""
 
     def __init__(self, *stages):
         self.stages = list(stages)
 
-    async def __call__(self, **_):
-        stage = self.stages.pop(0)
-        if stage == "raise":
-            raise RuntimeError("the model did not answer")
-        return SimpleNamespace(stage=stage, reasoning="seen", raw_response="{}")
-
-    def get_session(self, _embryo_id):
-        return None
-
 
 class _Reporter:
-    """Stands in for the reporter detector: says the levels it was given."""
+    """The levels the reporter detector's classifier gives, volume by volume."""
 
     def __init__(self, *levels):
         self.levels = list(levels)
 
-    async def run(self, _volume, _context):
-        level = self.levels.pop(0)
-        return SimpleNamespace(
-            findings={"intensity_level": level, "structure_quality": "GOOD", "has_hatched": False},
-            reasoning=f"puncta are {level}",
-            raw_response={"description": "prose"},
-            timestamp=datetime.now(),
-            elapsed_ms=12.0,
-            error=None,
-            confidence=0.7,
-        )
-
 
 class _Scripted:
-    """Stands in for AsyncAnthropic: answers each request with the next word."""
+    """What the model answers a question in words, ask by ask. None is a reply
+    that is no answer."""
 
     def __init__(self, *answers):
         self.answers, self.requests = list(answers), []
+
+
+class _Client:
+    """Stands in for AsyncAnthropic under perception's task runner. The tasks
+    on one volume run at once, so a request is answered by what it is."""
+
+    def __init__(self, stager, reporter, model):
+        self.stager, self.reporter, self.model = stager, reporter, model
         self.messages = SimpleNamespace(create=self._create)
+        self.requests: list[str] = []
 
     async def _create(self, **request):
-        self.requests.append(request)
-        answer = self.answers.pop(0)
-        body = {"answer": answer, "confidence": 0.8, "reasoning": "r", "evidence": ["e"]}
+        said = json.dumps([request.get("system", ""), request["messages"][0]["content"]])
+        if "Description to classify" in said:
+            self.requests.append("classify")
+            text = json.dumps(
+                {
+                    "intensity_level": self.reporter.levels.pop(0),
+                    "structure_quality": "GOOD",
+                    "has_hatched": False,
+                    "reasoning": "puncta",
+                }
+            )
+        elif "488 nm light-sheet" in said:
+            self.requests.append("describe")
+            text = "prose"
+        elif "format" in request.get("output_config", {}):
+            self.requests.append("ask")
+            self.model.requests.append(request)
+            answer = self.model.answers.pop(0)
+            body = {"answer": answer, "confidence": 0.8, "reasoning": "r", "evidence": ["e"]}
+            text = "I would rather not." if answer is None else json.dumps(body)
+        else:
+            self.requests.append("stage")
+            stage = self.stager.stages.pop(0)
+            if stage == "raise":
+                raise RuntimeError("the model did not answer")
+            text = json.dumps({"stage": stage, "reasoning": "seen", "confidence": 0.9})
         usage = SimpleNamespace(
             input_tokens=1000,
             output_tokens=100,
@@ -94,15 +105,15 @@ class _Scripted:
             cache_creation_input_tokens=0,
         )
         return SimpleNamespace(
-            # None: the model says something that is no answer
-            content=[
-                SimpleNamespace(
-                    type="text", text="I would rather not." if answer is None else json.dumps(body)
-                )
-            ],
-            stop_reason="end_turn",
-            usage=usage,
+            content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn", usage=usage
         )
+
+
+@pytest.fixture(autouse=True)
+def patch(monkeypatch):
+    """Every run in this file is given its scripted client by `_run`."""
+    global _PATCH
+    _PATCH = monkeypatch
 
 
 @pytest.fixture
@@ -113,14 +124,15 @@ def store(tmp_path):
 
 
 def _run(store, *, role="lineaging", stager=None, reporter=None, model=None, monkeypatch=None):
-    """An orchestrator holding one embryo, as it is mid-run, with scripted models."""
+    """An orchestrator holding one embryo, as it is mid-run. Perception is the
+    real one, task runner and all; only the model behind it is scripted."""
     experiment = ExperimentState()
     experiment.add_embryo("embryo_1", {"x": 0.0, "y": 0.0}, role=role)
     store.register_embryo(SID, "embryo_1", role=role)
     orch = TimelapseOrchestrator(
         MagicMock(),
         experiment,
-        perceiver=stager or _Stager(),
+        perceiver=Perceiver(references={}),
         store=store,
         session_id=SID,
         claude_client=SimpleNamespace(api_key="k"),
@@ -130,10 +142,9 @@ def _run(store, *, role="lineaging", stager=None, reporter=None, model=None, mon
     embryo.interval_seconds = 300.0
     embryo.stop_condition = StopCondition.manual()
     orch._embryo_states["embryo_1"] = embryo
-    if reporter is not None:
-        monkeypatch.setattr("gently_perception.detectors.get_detector", lambda *_a, **_k: reporter)
-    if model is not None:
-        monkeypatch.setattr("anthropic.AsyncAnthropic", lambda **_: model)
+    client = _Client(stager or _Stager(), reporter or _Reporter(), model or _Scripted())
+    _PATCH.setattr("anthropic.AsyncAnthropic", lambda **_: client)
+    orch.client = client
     return orch, embryo
 
 
@@ -439,9 +450,12 @@ async def test_the_embryos_own_budget_and_patience_are_what_the_run_uses(store):
 
 
 async def test_an_embryos_own_questions_survive_a_checkpoint_and_a_resume(store, monkeypatch):
-    orch, embryo = _run(store, role="test", model=_Scripted("yes"), monkeypatch=monkeypatch)
-    monkeypatch.setattr(
-        "gently_perception.detectors.get_detector", lambda *_a, **_k: _Reporter("STRONG")
+    orch, embryo = _run(
+        store,
+        role="test",
+        reporter=_Reporter("STRONG", "STRONG"),
+        model=_Scripted("yes"),
+        monkeypatch=monkeypatch,
     )
     _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"], every=2)
     questions.set_standing(
@@ -475,6 +489,13 @@ async def test_an_embryos_own_questions_survive_a_checkpoint_and_a_resume(store,
     assert (
         "watching reporter_signal=lit_up x2, is_it_twitching every 2=yes x1" in resumed.to_summary()
     )
+    # and perception is handed back what it remembered: the signal's run of
+    # readings over its threshold, and the embryo's question in words
+    again.claude_client = SimpleNamespace(api_key="k")
+    again.perceiver = Perceiver(references={})
+    runner = again._task_runner()
+    assert runner.state()["signals"]["embryo_1"]["dopaminergic"]["streak"] == 2
+    assert [t.name for t in runner.available() if t.custom] == ["is_it_twitching@embryo_1"]
 
 
 # --- what the review of this found ---------------------------------------------------
@@ -653,3 +674,101 @@ async def test_a_reading_that_arrives_late_does_not_overwrite_a_newer_one(store)
     assert embryo.interval_seconds == 300.0
     # it is still on the record
     assert sorted(p["timepoint"] for p in store.get_predictions(SID, "embryo_1")) == [3, 5]
+
+
+# --- answered by perception's task runner --------------------------------------------
+
+
+async def test_the_questions_due_on_a_volume_are_read_at_once_and_one_may_fail(store, monkeypatch):
+    orch, embryo = _run(
+        store,
+        role="test",
+        stager=_Stager("raise", "comma"),
+        reporter=_Reporter("MEDIUM", "MEDIUM"),
+        monkeypatch=monkeypatch,
+    )
+    _watch(orch.experiment, store, "stage")
+    runner = orch._task_runner()
+    asked: list[list[str]] = []
+    read_all = runner.read_all
+
+    async def counted(names, *a, **k):
+        asked.append(list(names))
+        assert k["context"] == {"calibration": {"dark": 1}}, "calibration reaches the detector"
+        return await read_all(names, *a, **k)
+
+    monkeypatch.setattr(runner, "read_all", counted)
+    orch._calibration_data = {"dark": 1}
+    seen, stop = _events(EventType.DETECTOR_EVALUATED)
+
+    await _volumes(orch, embryo, store, 2)
+    stop()
+
+    # one read for both, under perception's names for them
+    assert asked == [["dopaminergic", "stage"], ["dopaminergic", "stage"]]
+    # the stage reader failed on the first volume; the reporter's reading stands
+    assert [(e["timepoint"], e["question"], e["answer"]) for e in seen] == [
+        (1, "reporter_signal", "lit_up"),
+        (2, "reporter_signal", "lit_up"),
+        (2, "stage", "comma"),
+    ]
+    assert [p["timepoint"] for p in store.get_predictions(SID, "embryo_1")] == [2]
+    assert embryo.answers["reporter_signal"]["stable_for"] == 2
+    assert orch._task_runner() is runner, "one runner for the run"
+    assert runner.perceiver is orch.perceiver
+
+
+async def test_a_reporters_reading_carries_what_perceptions_task_made_of_it(store, monkeypatch):
+    orch, embryo = _run(
+        store, role="test", reporter=_Reporter("WEAK", "MEDIUM"), monkeypatch=monkeypatch
+    )
+
+    await _volumes(orch, embryo, store, 2)
+
+    first, second = store.get_investigations(SID, "embryo_1")
+    # the answer is in the run's words; the task's own level is beside the findings
+    assert (first["answer"], first["details"]["task_answer"]) == ("weak_signal", "weak")
+    assert (second["answer"], second["details"]["task_answer"]) == ("lit_up", "medium")
+    assert second["details"]["description"] == "prose"
+    # the task's own debounce fired on the second reading over its threshold.
+    # It is on the record, and the run did nothing about it: no rule was set.
+    assert (first["details"]["fired"], second["details"]["fired"]) == (False, True)
+    assert second["details"]["action"]["kind"] == "set_cadence"
+    assert "armed" in second["details"]
+    assert embryo.interval_seconds == 300.0
+    assert second["trace"]["calls"] == 2 and second["trace"]["detector"] == "dopaminergic_signal"
+    # the detector's second call is made on the main model, as it always was
+    from gently.settings import settings
+
+    assert orch._task_runner().models == {
+        "dopaminergic.classifier": settings.models.main,
+        "blank": settings.models.fast,
+    }
+
+
+async def test_a_question_changed_mid_run_is_the_question_asked(store, monkeypatch):
+    model = _Scripted("yes", "no")
+    orch, embryo = _run(store, model=model, monkeypatch=monkeypatch)
+    _drop(orch, store, "stage")
+    _watch(orch.experiment, store, "Is it twitching?", answers=["yes", "no"])
+    await _volumes(orch, embryo, store, 1)
+    _drop(orch, store, "is_it_twitching")
+    _watch(orch.experiment, store, "Is it still?", answers=["yes", "no"])
+
+    await _volumes(orch, embryo, store, 1, start=2)
+
+    assert "Is it still?" in json.dumps(model.requests[1]["messages"], default=str)
+    assert [t.name for t in orch._task_runner().available() if t.custom] == ["is_it_still@embryo_1"]
+
+
+def test_what_can_be_asked_is_what_perception_can_be_asked():
+    from gently_perception import tasks
+
+    assert set(questions.REGISTRY) == {
+        {"dopaminergic": "reporter_signal"}.get(t.name, t.name) for t in tasks.available()
+    }
+    blank = questions.REGISTRY["blank"]
+    assert blank.choices == ("valid", "blank") and not blank.custom and not blank.metered
+    # an investigation on every volume is paid for from the run's budget
+    assert questions.REGISTRY["blank_cause"].metered
+    assert questions.task_of(questions.REGISTRY["reporter_signal"], "embryo_1") == "dopaminergic"

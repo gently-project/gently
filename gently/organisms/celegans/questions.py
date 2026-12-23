@@ -1,14 +1,13 @@
-"""The standing questions C. elegans brings to a run.
+"""How a worm run words perception's questions.
 
-The harness holds the mechanism (``gently.harness.questions``); what there is
-to ask about a worm embryo is declared here and registered on import.
+What can be asked is perception's (``gently_perception.tasks``), and the
+harness lists it (``gently.harness.questions``). Left here: the label a
+question goes by, and the answer a reporter's findings amount to.
 """
 
 from dataclasses import replace
 
-from gently.harness.questions import REGISTRY, Question, register
-
-from .stages import STAGES
+from gently.harness.questions import REGISTRY, register
 
 
 def reporter_answer(findings: dict) -> str:
@@ -36,11 +35,13 @@ def reporter_answer(findings: dict) -> str:
     return level or "unknown"
 
 
-register(replace(REGISTRY["stage"], choices=(*STAGES, "no_object")))
+register(replace(REGISTRY["stage"], label="Stage"))
 
+# Perception's task reports the level it saw. A run acts on what that level
+# means for a reporter embryo, in the words its rules have always used.
 register(
-    Question(
-        name="reporter_signal",
+    replace(
+        REGISTRY["reporter_signal"],
         label="Reporter signal",
         description=(
             "Whether a fluorescent reporter has switched on, and how bright: the "
@@ -48,7 +49,6 @@ register(
             "(intensity_level, structure_quality, has_hatched) are kept in details."
         ),
         choices=("no_signal", "weak_signal", "lit_up", "lit_up_saturating", "uncertain", "hatched"),
-        detector="dopaminergic_signal",
         answer_of=reporter_answer,
     )
 )

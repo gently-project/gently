@@ -137,6 +137,7 @@ D:/Gently3/
       session.lock                         # PID + hostname (while active)
       intent.yaml                          # planned vs actual
       timelapse.yaml                       # checkpointed timelapse state
+      perception_state.json                # what perception remembers of each embryo (stage history, signal debounce), for resume
       acquisition.yaml                     # the plan the run was started with
       overview_fields.yaml                 # the bottom-camera fields the overview is taken from (Scope's rail)
       timeline.jsonl                       # session events
@@ -241,9 +242,11 @@ Perception is handled by `gently-perception` (separate repo:
 
 Every answer perception gives about an embryo at a timepoint is a *reading*, one
 record shape whatever was asked (`gently/harness/questions.py`). A *standing
-question* is one the run answers on every volume of an embryo: `stage`, an
-organism's own (`reporter_signal`, declared in `gently/organisms/celegans/questions.py`),
-or one in someone's words, added with the agent's `watch_for` or
+question* is one the run answers on every volume of an embryo: one of
+perception's tasks (`gently_perception.tasks.available()`: `stage`, `blank`,
+`blank_cause`, and `dopaminergic`, which goes by `reporter_signal` here and is
+worded in `gently/organisms/celegans/questions.py`), or one in someone's words,
+added with the agent's `watch_for` or
 `PUT /api/embryos/{id}/questions`. A role is a preset of them; an embryo's own
 changes are its `profile` in `embryo.yaml`, and `profile_of()` in
 `gently/harness/roles.py` is the only place that resolves the two. Do not look
@@ -253,8 +256,15 @@ a role up in `REGISTRY` to decide how an embryo runs.
   Every other reading, standing (`by: run`) or asked once (`by: agent`), goes to
   `investigations.jsonl`.
 - **One seam.** `TimelapseOrchestrator._answer()` is the only place that knows
-  how a question gets its answer; `_take_reading()` records, emits and runs the
-  rules from the reading alone.
+  how a question gets its answer: one `read_all` on the run's
+  `gently_perception.tasks.Runner` for everything due on a volume.
+  `_take_reading()` records, emits and runs the rules from the reading alone.
+  The run acts on its own rules (`confirm_timepoints`), never on a task's
+  `fired`, which is carried in the reading's `details`.
+- **A budget for questions.** Custom questions and `blank_cause` are
+  investigations; a run stops asking them when it has spent
+  `GENTLY_QUESTION_BUDGET_USD` on them, and says so (`QUESTION_BUDGET_SPENT`,
+  `paused: "budget"`).
 - **No confidence.** A model's statement of its own confidence is kept on disk
   as `stated_confidence` and read by nothing: no rule, stop, event or payload.
   Certainty is `confirm_timepoints` (the same answer N more readings running)
