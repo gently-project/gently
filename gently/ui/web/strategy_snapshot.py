@@ -360,6 +360,11 @@ def _build_triggers(
                 "then_text": _interval_then_text(r),
                 "applies_to": _resolve_applies_to_roles(r.get("applies_to"), embryo_roles),
                 "one_time": bool(r.get("one_time", True)),
+                # What it triggers on, and whether it only watches, as fields:
+                # the page marks a watching rule without reading the sentence.
+                "trigger_question": r.get("trigger_question"),
+                "trigger_answer": r.get("trigger_answer") or r.get("trigger_stage"),
+                "watch_only": bool(r.get("watch_only")),
             }
         )
     for r in power_rules:
@@ -372,6 +377,11 @@ def _build_triggers(
                 "then_text": _power_then_text(r),
                 "applies_to": _resolve_applies_to_roles(r.get("applies_to"), embryo_roles),
                 "one_time": bool(r.get("one_time", False)),
+                # What it triggers on, and whether it only watches, as fields:
+                # the page marks a watching rule without reading the sentence.
+                "trigger_question": r.get("trigger_question"),
+                "trigger_answer": r.get("trigger_answer") or r.get("trigger_stage"),
+                "watch_only": bool(r.get("watch_only")),
             }
         )
     return triggers

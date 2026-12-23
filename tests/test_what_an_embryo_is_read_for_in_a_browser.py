@@ -48,8 +48,8 @@ def _free_port() -> int:
 
 def _seed(root: Path) -> str:
     """The demo session, and on top of it the two shapes it has no embryo for:
-    a question in free words that is no longer asked, and an embryo read for
-    nothing."""
+    a question in free words that is no longer asked, and an embryo given
+    no role."""
     store = FileStore(root)
     # The seed stages its volumes under the settings' root.
     original = settings.storage
@@ -96,6 +96,7 @@ def _a_run_with_rules(store: FileStore, sid: str) -> None:
                 "started_at": started.isoformat(),
                 "base_interval_seconds": 120,
                 "interval_rules": rules,
+                "question_budget": {"spent": True},
                 "embryos": {e: {"interval_seconds": 120} for e in ("e01", "e02")},
             }
         ),
@@ -271,7 +272,11 @@ def test_a_card_has_a_strip_for_each_question_the_embryo_is_read_for(page, app):
     watched = _strip(both, questions.slug(WATCHED))
     assert watched.locator(".q-answer").inner_text() == "yes"
     assert watched.locator(".q-stable").inner_text() == "×2"
-    assert watched.locator(".q-note").all_inner_texts() == ["every 2 timepoints"]
+    # The run's budget for questions in words is spent: it says so.
+    assert watched.locator(".q-note").all_inner_texts() == [
+        "every 2 timepoints",
+        "paused (budget)",
+    ]
     drift = _strip(both, questions.slug(DRIFT))
     assert drift.locator(".q-note").all_inner_texts() == ["no longer asked"]
     # More answers than colours: where it changed, and the latest in words.
@@ -279,13 +284,12 @@ def test_a_card_has_a_strip_for_each_question_the_embryo_is_read_for(page, app):
     assert drift.locator(".q-answer").inner_text() == "out"
     assert "6 changes" in drift.locator(".stage-bar-key").inner_text()
 
-    # Read for nothing.
-    nothing = cards.nth(4)
-    assert nothing.locator(".q-strip").count() == 0
-    assert nothing.locator(".q-none").inner_text() == "nothing read yet"
+    # Marked and given no role: staged, and not read yet. No bar is drawn of nothing.
+    unread = cards.nth(4).locator(".q-strip")
+    assert unread.locator(".q-label").all_inner_texts() == ["Stage"]
+    assert unread.locator(".q-answer.is-none").inner_text() == "no answer yet"
+    assert unread.locator(".stage-bar, .q-stable").count() == 0
     _shot(page, "cards")
-    page.evaluate("document.documentElement.dataset.theme = 'dark'")
-    _shot(page, "cards-dark")
 
 
 def test_the_scrubber_marks_each_strip_and_says_what_was_read_then(page, app):

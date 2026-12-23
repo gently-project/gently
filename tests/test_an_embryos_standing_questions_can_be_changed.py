@@ -329,6 +329,7 @@ def test_the_sessions_page_is_told_each_question_and_what_it_answered(agent):
     assert by_name["reporter_signal"] == {
         "name": "reporter_signal",
         "label": "Reporter signal",
+        "asked": None,  # a custom question's words in full; a built-in has none
         "standing": True,
         "paused": None,
         "active": True,

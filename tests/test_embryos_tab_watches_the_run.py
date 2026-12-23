@@ -80,7 +80,7 @@ class TestTheStage:
 
 class TestTheTiles:
     def test_tiles_replace_the_emoji_rail(self):
-        card = _fn(EMBRYOS, "renderEmbryoCard(embryo) {", 3600)
+        card = _fn(EMBRYOS, "renderEmbryoCard(embryo) {", 4800)
         assert 'class="embryo-tile' in card and 'class="tile-dot ' in card
         assert 'class="stage-bar"' in card and "stageColor(r.stage)" in card
         assert 'class="tile-thumb"' in card and "/projection?embryo=" in card
