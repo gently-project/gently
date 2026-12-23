@@ -73,6 +73,8 @@ class Question:
             "name": self.name,
             "label": self.label,
             "description": self.description,
+            # A custom question's words in full; its label is cut to a line.
+            "asked": self.asked,
             "choices": list(self.choices),
             "custom": self.custom,
             "every": self.every,

@@ -1097,6 +1097,11 @@
                           <span>#</span><span>t</span><span>next</span><span>ends</span><span></span></div>
                         <div class="op-runspine op-acq-table" id="op-runspine" data-when="watch"></div>
                       </div>
+                      {# What each volume of an embryo is read for: the embryo's
+                         own list, over its role's preset. In both states: a
+                         question added during a run is answered from the next
+                         volume (panels/read-for.js). #}
+                      <div class="op-panel op-acq-readfor" id="op-readfor"></div>
                       {# The same fields list as Scope's rail: the other set of
                          places this run goes back to. The plan's "from" reads it. #}
                       <div class="op-panel op-acq-fields" data-when="design">
@@ -1868,6 +1873,7 @@
     <script src="/static/js/panels/imageview.js"></script>
     <script src="/static/js/panels/camera.js"></script>
     <script src="/static/js/panels/roster.js"></script>
+    <script src="/static/js/panels/read-for.js"></script>
     <script src="/static/js/panels/marking.js"></script>
     <script src="/static/js/panels/calprogress.js"></script>
     <script src="/static/js/panels/numrow.js"></script>

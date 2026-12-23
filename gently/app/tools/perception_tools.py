@@ -15,6 +15,7 @@ import asyncio
 import logging
 from typing import Any
 
+from gently.core.event_bus import EventType, get_event_bus
 from gently.harness import questions
 from gently.harness.tools.helpers import require_agent
 from gently.harness.tools.registry import ToolCategory, ToolExample, tool
@@ -165,6 +166,21 @@ async def investigate_embryo(
                 asked=question or "why is this frame blank?",
                 by=by,
             ),
+        )
+        # A page with this session open reads its cards again. `by` is not
+        # "run", so nothing takes it for the embryo's current answer.
+        get_event_bus().publish(
+            EventType.DETECTOR_EVALUATED,
+            {
+                "session_id": agent.session_id,
+                "embryo_id": embryo_id,
+                "timepoint": at,
+                "detector_name": "ask_perception",
+                "question": "ask" if question else "blank_frame",
+                "answer": result.answer,
+                "by": by,
+            },
+            source="ask_perception",
         )
     except Exception:
         logger.warning("investigation of %s not recorded", embryo_id, exc_info=True)

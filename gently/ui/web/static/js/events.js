@@ -305,11 +305,18 @@ function addEventToTable(event, prepend = true) {
                    alt="Event image">`
             : '';
 
+        // A rule that only watches changed nothing: its row says what it
+        // would have done, and is not badged as a rule that fired.
+        const watched = event.event_type === 'TRIGGER_FIRED' && event.data && event.data.watch_only;
+        const said = () => (watched
+            ? `<span class="event-would-have">would have ${escapeHtml(String(event.data.would_have || 'acted'))} · watch only, nothing changed</span> `
+            : '') + formatEventData(event.data);
+
         tr.innerHTML = `
             <td class="col-time">${formatEventTime(event.timestamp)}</td>
-            <td class="col-type">${imageIndicator}<span class="event-type-badge ${badgeClass}">${event.event_type}</span></td>
+            <td class="col-type">${imageIndicator}<span class="event-type-badge ${badgeClass}${watched ? ' is-watch' : ''}">${watched ? 'WOULD_HAVE_FIRED' : event.event_type}</span></td>
             <td class="col-source"><span class="event-source">${event.source || '-'}</span></td>
-            <td class="col-data">${thumbnailHtml}<div class="event-data">${formatEventData(event.data)}</div></td>
+            <td class="col-data">${thumbnailHtml}<div class="event-data">${said()}</div></td>
         `;
 
         // Click to expand data
@@ -319,7 +326,7 @@ function addEventToTable(event, prepend = true) {
             if (dataDiv.classList.contains('expanded')) {
                 dataDiv.innerHTML = `<pre>${JSON.stringify(event.data, null, 2)}</pre>`;
             } else {
-                dataDiv.innerHTML = formatEventData(event.data);
+                dataDiv.innerHTML = said();
             }
         });
     }

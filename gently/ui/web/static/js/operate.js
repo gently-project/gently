@@ -4514,6 +4514,7 @@ const OperateManager = (function () {
                 });
             }
         }
+        if (typeof ReadForPanel !== 'undefined') ReadForPanel.mount('op-readfor');
         mountFieldsPanels();
         mountLightPanel();
         if (typeof CameraPanel !== 'undefined') {

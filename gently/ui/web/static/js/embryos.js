@@ -211,6 +211,12 @@ const EmbryosManager = {
         ClientEventBus.on('VERIFICATION_PROGRESS', (data) => this.handleVerificationProgress(data));
         ClientEventBus.on('VERIFICATION_COMPLETED', (data) => this.handleVerificationCompleted(data));
         ClientEventBus.on('TIMELAPSE_STATE', (data) => this.reconcileWithServerState(data));
+        // What each embryo is read for, and the answers the agent holds for it.
+        ClientEventBus.on('EMBRYOS_UPDATE', (data) => {
+            this._readFor = Object.fromEntries(((data && data.embryos) || [])
+                .map(e => [e.id, { questions: e.questions, answers: e.answers }]));
+            if (this.currentView === 'default') this.renderEmbryoCards();
+        });
         // The brightfield overview channel: a frame of the whole field, per round.
         ClientEventBus.on('IMAGE_ACQUIRED', (data) => this.handleBfFrame(data));
         // A run that started before this page did has frames on disk already.
@@ -1469,6 +1475,7 @@ const EmbryosManager = {
                 lastAcquired: embryoData.last_acquired ? new Date(embryoData.last_acquired) : null,
                 detections: embryoData.detections || {},
                 current_stage: embryoData.current_stage || null,  // Restore stage from server
+                answers: embryoData.answers || {},
                 errorCount: 0,
                 lastError: null
             };
@@ -1670,9 +1677,21 @@ const EmbryosManager = {
         const embryoId = data.embryo_id;
         const embryo = this.state.embryos[embryoId];
         if (!embryo) return;
-        // A custom standing question's answer is not a stage or a detector
-        // finding: the tiles and the reasoning panel have no place for it yet.
-        if (data.custom) return;
+        // A question put once is not the embryo's current state: it is on the
+        // session's card.
+        if (data.by && data.by !== 'run') return;
+        // The run's latest answer to each standing question, for the tile.
+        if (data.question && data.answer != null) {
+            (embryo.answers ||= {})[data.question] = { answer: data.answer, timepoint: data.timepoint, stable_for: data.stable_for };
+        }
+        // The reasoning list pairs one reading with the frame it was read
+        // from, and a volume has one frame: a custom question's answer is the
+        // tile's line and has no row there.
+        if (data.custom) {
+            if (this.currentView === 'default') this.updateEmbryoCard(embryoId);
+            this.saveState();
+            return;
+        }
 
         const detectorName = data.detector_name;
         // Handle both legacy "detected" and perception "is_hatching"
@@ -1687,13 +1706,10 @@ const EmbryosManager = {
             stage: stage,
         };
 
-        // Update current_stage. For role-routed Claude detectors (test
-        // embryos) the orchestrator synthesizes a pseudo-stage like
-        // "lit_up" / "lit_up_saturating" / "hatched" so the existing
-        // stage-driven UI works without changes.
-        if (stage && (detectorName === 'perception' || detectorName === 'dopaminergic_signal')) {
-            embryo.current_stage = stage;
-        }
+        // The current stage is the stage question's answer. A reporter's word
+        // is not a stage: it is in `answers`.
+        const question = data.question || (detectorName === 'perception' ? 'stage' : null);
+        if (stage && question === 'stage') embryo.current_stage = stage;
 
         // Store detection reasoning for the panel.
         //
@@ -1715,6 +1731,7 @@ const EmbryosManager = {
             volume_uid: data.volume_uid ?? null,
             projection_uid: data.projection_uid ?? null,
             timestamp: new Date().toISOString(),
+            question: question,
             stage: stage,
             is_hatching: data.is_hatching,
             is_transitional: data.is_transitional,
@@ -2109,8 +2126,17 @@ const EmbryosManager = {
             .filter(r => r && r.timepoint != null)
             .sort((a, b) => (a.timepoint ?? 0) - (b.timepoint ?? 0));
         const latest = reasoning.length ? reasoning[reasoning.length - 1] : null;
-        const stage = (latest && latest.stage) || embryo.current_stage || null;
+        // The bar and the stage line are the stage question's. A row from
+        // before readings had names is a stage if perception's.
+        const staged = reasoning.filter(r => r.question ? r.question === 'stage'
+            : (r._pending || r.detector_name === '_pending' || r.detector_name === 'perception'));
+        const lines = this.tileAnswers(embryo);
+        const readFor = (this._readFor[embryo.embryoId] || {}).questions;
+        const showStage = staged.some(r => r.stage) || !!embryo.current_stage
+            || (readFor ? readFor.some(q => q.name === 'stage') : !lines.length);
+        const stage = (staged.length && staged[staged.length - 1].stage) || embryo.current_stage || null;
         const stageName = stage ? this.formatStageName(stage) : 'no call yet';
+        const says = showStage ? stageName : lines.map(l => l.text).join(' · ');
         const color = (typeof stageColor === 'function') ? stageColor(stage) : '#8b949e';
         const shortLabel = embryo.embryoId.replace(/embryo_?/i, 'E');
         const tp = Number(embryo.timepoints) || (latest ? latest.timepoint : 0) || 0;
@@ -2120,8 +2146,8 @@ const EmbryosManager = {
         // The tile shows the counts (gently.core.u16), drawn by the viewer at the
         // size a tile has; the JPEG is the fallback, mounted in _wireTileScrub.
         const thumbU16 = thumb ? `/api/sessions/${encodeURIComponent(sid)}/embryos/${encodeURIComponent(embryo.embryoId)}/volumes/${tp}/projection.u16?max=256${this.sideQ()}` : null;
-        const bar = reasoning.length
-            ? `<span class="stage-bar" aria-hidden="true">${reasoning.map(r => `<span style="background:${(typeof stageColor === 'function') ? stageColor(r.stage) : '#8b949e'}" title="t${r.timepoint} · ${this.escapeHtml(this.formatStageName(r.stage || ''))}"></span>`).join('')}</span>`
+        const bar = !showStage ? '' : staged.length
+            ? `<span class="stage-bar" aria-hidden="true">${staged.map(r => `<span style="background:${(typeof stageColor === 'function') ? stageColor(r.stage) : '#8b949e'}" title="t${r.timepoint} · ${this.escapeHtml(this.formatStageName(r.stage || ''))}"></span>`).join('')}</span>`
             : '<span class="stage-bar is-empty" aria-hidden="true"><span></span></span>';
         const live = embryo.isComplete
             ? `done${embryo.completionReason ? ` · ${this.escapeHtml(String(embryo.completionReason).split(/[.;(]/)[0].trim().toLowerCase())}` : ''}`
@@ -2132,16 +2158,47 @@ const EmbryosManager = {
         return `
             <button type="button" class="embryo-tile ${status}${isSelected ? ' is-selected' : ''}"
                     data-embryo-id="${embryo.embryoId}" aria-pressed="${isSelected ? 'true' : 'false'}"
-                    title="${this.escapeHtml(embryo.embryoId)} · ${this.escapeHtml(stageName)} · ${tp} timepoint${tp !== 1 ? 's' : ''}">
+                    title="${this.escapeHtml(embryo.embryoId)} · ${this.escapeHtml(says)} · ${tp} timepoint${tp !== 1 ? 's' : ''}">
                 <span class="tile-head"><span class="tile-dot ${status}" aria-hidden="true"></span><span class="tile-id">${shortLabel}</span>${embryo.nickname ? `<span class="tile-nick">${this.escapeHtml(embryo.nickname)}</span>` : ''}</span>
                 <span class="tile-thumb" data-embryo="${embryo.embryoId}" data-tp="${tp}">
                     ${thumb ? `<span class="tile-pix" data-u16="${thumbU16}" data-jpg="${thumb}" data-alt="${this.escapeHtml(shortLabel)}, timepoint ${tp}"></span><span class="tile-thumb-cap">t${tp}</span>` : `<span class="tile-thumb-empty">${tp ? `t${tp}` : 'no volume yet'}</span>`}
                 </span>
                 ${bar}
-                <span class="tile-stage"><i class="tile-swatch" style="background:${color}" aria-hidden="true"></i>${this.escapeHtml(stageName)}</span>
+                ${showStage ? `<span class="tile-stage"><i class="tile-swatch" style="background:${color}" aria-hidden="true"></i>${this.escapeHtml(stageName)}</span>` : ''}
                 <span class="tile-live">${live}</span>
+                ${lines.length ? `<span class="tile-answers">${lines.map(l => `<span class="tile-answer${l.paused ? ' is-paused' : ''}" data-q="${this.escapeHtml(l.name)}" title="${this.escapeHtml(l.title)}">${this.escapeHtml(l.text)}</span>`).join('')}</span>` : ''}
             </button>
         `;
+    },
+
+    // The embryo's other standing questions, a line each: `label: answer ×N`,
+    // N being how many readings in a row gave that answer. What it is read for
+    // comes with the embryo list (EMBRYOS_UPDATE); the answers come a reading
+    // at a time (DETECTOR_EVALUATED), from the server's replay for a page
+    // opened mid-run, and with the embryo list. The newest of them is shown.
+    _readFor: {},
+    tileAnswers(embryo) {
+        const held = this._readFor[embryo.embryoId] || {};
+        const answers = { ...(held.answers || {}) };
+        for (const [q, a] of Object.entries(embryo.answers || {})) {
+            if (!answers[q] || (a.timepoint ?? 0) >= (answers[q].timepoint ?? 0)) answers[q] = a;
+        }
+        const qs = held.questions;
+        // A question the embryo no longer carries has no line.
+        const names = (qs ? qs.map(q => q.name) : Object.keys(answers)).filter(n => n !== 'stage');
+        return names.map(name => {
+            const q = (qs || []).find(x => x.name === name) || {};
+            const a = answers[name];
+            const label = q.label || name.replace(/_/g, ' ');
+            const said = a && a.answer != null ? `${String(a.answer).replace(/_/g, ' ')}${a.stable_for ? ` ×${a.stable_for}` : ''}` : 'no answer yet';
+            const paused = q.paused ? ` · paused (${q.paused})` : '';
+            return {
+                name, paused: !!q.paused,
+                // A question in words ends in its own mark.
+                text: `${label}${/[?!]$/.test(label) ? '' : ':'} ${said}${paused}`,
+                title: `${q.asked || q.description || label}${a && a.timepoint != null ? ` · read at t${a.timepoint}` : ''}${q.every > 1 ? ` · every ${q.every} timepoints` : ''}${paused}`,
+            };
+        });
     },
 
     getEmbryoCountdown(embryo) {

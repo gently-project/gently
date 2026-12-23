@@ -156,10 +156,21 @@ class TimelapseStateTracker:
         elif event_type == "DETECTOR_EVALUATED":
             # All detector/perception evaluations (with reasoning) - populates reasoning panel
             eid = data.get("embryo_id")
-            # A custom standing question's answer is not a stage or a detector
-            # finding; the reasoning panel has no place for it yet. It is in
-            # the session payload's `questions`.
-            if eid and not data.get("custom"):
+            # The run's latest answer to each of the embryo's standing
+            # questions, for its tile. A question put once (by the agent or
+            # the operator) is not the embryo's current state: it is on the
+            # session's card.
+            by_run = data.get("by", "run") == "run"
+            if eid in self.embryos and by_run and data.get("question") and "answer" in data:
+                self.embryos[eid].setdefault("answers", {})[data["question"]] = {
+                    "answer": data["answer"],
+                    "timepoint": data.get("timepoint"),
+                    "stable_for": data.get("stable_for"),
+                }
+            # The reasoning list pairs one reading with the frame it was read
+            # from, and a volume has one frame: a custom question's answer is
+            # on the tile's line and has no row here.
+            if eid and by_run and not data.get("custom"):
                 timepoint = data.get("timepoint")
                 # Look up projection UID for this timepoint
                 projection_uid = None
@@ -168,6 +179,7 @@ class TimelapseStateTracker:
 
                 detection = {
                     "detector_name": data.get("detector_name", "unknown"),
+                    "question": data.get("question"),
                     "detected": data.get("detected", data.get("is_hatching", False)),
                     "confidence": data.get("confidence"),
                     "reasoning": data.get("reasoning"),
@@ -204,8 +216,10 @@ class TimelapseStateTracker:
                     self.detection_reasoning[eid] = []
                 self.detection_reasoning[eid].append(detection)
 
-                # Update embryo's current stage if perception result
-                if data.get("stage") and eid in self.embryos:
+                # The embryo's current stage is the stage question's answer;
+                # a reporter's word is in `answers`.
+                is_stage = data.get("question", "stage") == "stage"
+                if is_stage and data.get("stage") and eid in self.embryos:
                     self.embryos[eid]["current_stage"] = data.get("stage")
 
         elif event_type == "EMBRYO_DETECTED":
