@@ -361,6 +361,7 @@ const SettingsTab = (function () {
         RecordingInfo.load();
         EffectiveConfig.load();
         SettingsHistory.load();
+        RigChecks.load();
     }
 
     return { init, show, badge, schema: () => _schema };
@@ -639,6 +640,76 @@ const SettingsHistory = {
                         `<td>${this.esc(who || '—')}</td></tr>`;
                 }).join('') + '</tbody></table>';
         } catch (_) { host.innerHTML = '<div class="settings-hint">The history could not be read.</div>'; }
+    },
+};
+
+
+/**
+ * The rig checks: what this build has yet to show on the instrument, and the
+ * buttons that record what it showed. The definitions are files in the repo
+ * (rig_checks/), the results a file on the rig; the server joins them.
+ */
+const RigChecks = {
+    esc: s => SettingsHistory.esc(s),
+    part(label, text) {
+        return text ? `<div class="rigcheck-part"><span class="rigcheck-label">${label}</span><div>${this.esc(text)}</div></div>` : '';
+    },
+    check(c) {
+        const r = c.last;
+        const was = r ? `<div class="settings-hint rigcheck-last">${this.esc(r.outcome)} on ${this.esc(r.build)} by ${this.esc(r.by)}` +
+            `${r.note ? ': ' + this.esc(r.note) : ''}${c.state === 'recheck' ? ' (the check was reworded since)' : ''}</div>` : '';
+        return `<div class="rigcheck" data-check="${this.esc(c.id)}" data-state="${this.esc(c.state)}">` +
+            `<div class="rigcheck-head"><span class="rigcheck-state">${this.esc(c.state)}</span> <code>${this.esc(c.id)}</code></div>` +
+            this.part('Do', c.do) + this.part('Or ask Gently', c.ask) + this.part('Expect', c.expect) +
+            this.part('If wrong, it shows in', c.where) + was +
+            '<div class="settings-input-row rigcheck-record">' +
+            '<input class="settings-input rigcheck-note" type="text" placeholder="What was seen (needed for failed or skipped)">' +
+            ['passed', 'failed', 'skipped'].map(o => `<button class="settings-btn" type="button" data-outcome="${o}">${o[0].toUpperCase() + o.slice(1)}</button>`).join('') +
+            '</div><div class="settings-result"></div></div>';
+    },
+    draw(d) {
+        const host = document.getElementById('rig-checks');
+        const head = document.getElementById('rig-checks-head');
+        if (!host) return;
+        const total = d.features.reduce((n, f) => n + f.checks.length, 0);
+        if (head) head.textContent = `${d.open} of ${total} checks not yet passed on this rig. Build ${d.build}. Results are kept in ${d.file}.`;
+        host.innerHTML = d.features.map(f =>
+            `<details class="rigcheck-feature"${f.open ? ' open' : ''}><summary>${this.esc(f.feature)} ` +
+            `<span class="settings-hint">${f.pr.map(n => '#' + n).join(', ')} · ${f.open ? f.open + ' to check' : 'passed'}` +
+            `${f.awaits_pr ? ` · not in this build until #${f.awaits_pr} merges` : ''}</span></summary>` +
+            `<p class="rigcheck-essence">${this.esc(f.essence)}</p>` +
+            `<p class="settings-hint">Needs: ${this.esc(f.needs.rig)} · ${this.esc(f.needs.time)} · Risk to the sample: ${this.esc(f.needs.risk)}</p>` +
+            f.checks.map(c => this.check(c)).join('') + '</details>').join('') ||
+            '<div class="settings-hint">This build defines no rig checks.</div>';
+    },
+    async record(btn) {
+        const row = btn.closest('.rigcheck');
+        const say = row.querySelector('.settings-result');
+        try {
+            const res = await fetch('/api/rig-checks/results', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ check: row.dataset.check, outcome: btn.dataset.outcome, note: row.querySelector('.rigcheck-note').value }),
+            });
+            const d = await res.json();
+            if (!res.ok) { say.className = 'settings-result is-err'; say.textContent = d.detail || 'Not recorded.'; return; }
+            this.draw(d);
+        } catch (_) { say.className = 'settings-result is-err'; say.textContent = 'Not recorded: the server did not answer.'; }
+    },
+    async load() {
+        const host = document.getElementById('rig-checks');
+        if (!host) return;
+        if (!host.dataset.wired) {
+            host.dataset.wired = '1';
+            host.addEventListener('click', e => {
+                const btn = e.target.closest('button[data-outcome]');
+                if (btn) this.record(btn);
+            });
+        }
+        try {
+            const res = await fetch('/api/rig-checks');
+            if (res.ok) this.draw(await res.json());
+            else host.innerHTML = '<div class="settings-hint">The rig checks could not be read.</div>';
+        } catch (_) { host.innerHTML = '<div class="settings-hint">The rig checks could not be read.</div>'; }
     },
 };
 

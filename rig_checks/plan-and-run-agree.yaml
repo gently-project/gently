@@ -1,0 +1,30 @@
+feature: "A plan and the run it becomes agree: settings reach the embryos, and an ending the run cannot read refuses it"
+pr: [391]
+essence: >-
+  The plan's slices, exposure and powers were followed as far as the embryo's
+  settings in a store. Only the rig shows that the volume the camera returns
+  has them, and that a run ending "at hatching" ends when a real embryo
+  hatches.
+needs:
+  rig: Two calibrated embryos, a project with one imaging item. For the hatching check, embryos late enough to hatch within the session.
+  time: 10 minutes; the hatching check runs until the embryos hatch
+  risk: The run's own light dose.
+checks:
+  - id: planned-settings-are-on-the-volume
+    do: Type the ask sentence, naming an item whose acquisition is 25 slices, 8 ms, 488 at 3 %, every 60 s, 2 timepoints.
+    ask: Run the imaging item on the two calibrated embryos.
+    expect: >-
+      Each volume has 25 slices and was exposed at 8 ms, 488 ran at 3 %, and
+      the second timepoint is 60 s after the first, not 30 or 120.
+    where: >-
+      shape and acquired_at in embryos/<id>/volumes/t0000.meta.yaml and
+      t0001.meta.yaml; the hardware sequence on the session page for exposure
+      and power.
+  - id: ends-at-hatching
+    do: Start a run that ends "at hatching" on embryos close to hatching and leave it.
+    expect: >-
+      The run ends by itself after the embryos hatch. Note how many
+      timepoints after the hatch you saw it took.
+    where: >-
+      The run view, and the last volumes under embryos/<id>/volumes/. A run
+      still going long after an empty eggshell is the failure.

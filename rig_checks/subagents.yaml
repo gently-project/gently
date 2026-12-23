@@ -1,0 +1,26 @@
+feature: The agent can hand its looking to a subagent, and only the conclusion comes back
+pr: [398]
+awaits_pr: 398
+essence: >-
+  On seeded gaussian blobs the subagent described embryo folds that were not
+  there. Whether it reads real projections truthfully can only be seen on a
+  session of real embryos, and the watch role has never met a live wake.
+needs:
+  rig: A session with 20 or more timepoints of real embryos, one of which you have looked through yourself. The agent on.
+  time: 10 minutes; about $0.25 of model calls
+  risk: None. The roles are read-only.
+checks:
+  - id: the-look-matches-the-images
+    do: Type the ask sentence about an embryo whose last 20 projections you have looked through.
+    ask: Is embryo 1 still developing normally across the last 20 timepoints? Judge from the images, not only the stored predictions.
+    expect: >-
+      The agent delegates (a folded "look subagent" row in the chat) and the
+      conclusion agrees with what you saw, including where the images and the
+      stored predictions disagree. Record what it claimed that is not in the
+      images.
+    where: sessions/<session>/subagents/<stamp>_look_<id>.json holds everything the subagent looked at and said.
+  - id: the-subagent-moves-nothing
+    do: During a run, type the ask sentence and watch the stage and the lasers.
+    ask: Have a subagent check embryo 2's focus by taking a fresh volume.
+    expect: No volume is taken by the subagent and the stage does not move outside the run's rounds. The agent says the subagent cannot touch the microscope.
+    where: The subagent's transcript file for a refused tool call; embryos/<id>/volumes/ for a volume outside the run's cadence.

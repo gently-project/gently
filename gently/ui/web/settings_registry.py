@@ -419,6 +419,15 @@ SETTINGS: list[Setting] = [
         block="settings-block-limits",
     ),
     Setting(
+        key="microscope.rigChecks",
+        label="Rig checks",
+        category="microscope",
+        group="Rig checks",
+        type="custom",
+        reach=RIG,
+        block="settings-block-rigchecks",
+    ),
+    Setting(
         key="microscope.projectionView",
         label="What a projection shows",
         help="The SPIM camera's chip carries two channels side by side. A projection "

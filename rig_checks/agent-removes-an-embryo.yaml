@@ -1,0 +1,29 @@
+feature: An embryo the agent removes is set aside and restorable, as one removed by hand
+pr: [386]
+essence: >-
+  Removal moves the embryo's whole folder. On the microscope computer that is
+  Windows, with volumes just written and the page showing them; whether the
+  folder can be moved while its files are in use, and what is said when it
+  cannot, was only ever run on an idle temporary directory.
+needs:
+  rig: A session on the microscope computer with three embryos, at least one with volumes on disk. The agent on. No run needed.
+  time: 5 minutes
+  risk: None to the sample. The embryo's data is moved, not deleted.
+checks:
+  - id: set-aside-on-the-rig-disk
+    do: |-
+      1. Open the embryo's projections in the page, so its files are in use.
+      2. Type the ask sentence.
+      3. Look in the session folder.
+    ask: Remove embryo 3 from the list.
+    expect: >-
+      The embryo leaves the roster on every open page, and its folder is under
+      removed/<embryo id>__<stamp>/ with its volumes. If Windows would not
+      move the folder, the agent says so and the embryo is still on the list
+      with its data where it was.
+    where: sessions/<session>/removed/ and sessions/<session>/embryos/. A half-moved folder is the failure to look for.
+  - id: refused-while-imaged
+    do: Start a volume run on embryos 1 and 2, then type the ask sentence.
+    ask: Remove embryo 2.
+    expect: Refused, saying the run is still imaging it. The run goes on imaging embryo 2.
+    where: The agent's reply, and the next timepoint under embryos/<embryo 2>/volumes/.

@@ -1,0 +1,21 @@
+feature: The run's detectors are perception's
+pr: [381]
+essence: >-
+  The detectors moved packages with no change of their own, and no test calls
+  them with a model and an image. Only a real run shows that the hatching and
+  signal detectors still fire on real embryos from where they now live.
+needs:
+  rig: A run on embryos late enough to hatch within the session, or a reporter strain for the signal detector. The agent on.
+  time: The length of the run
+  risk: The run's own light dose.
+checks:
+  - id: a-detector-fires-in-a-run
+    do: Start a volume run with a monitoring mode on (the one the strain calls for) and let it reach the event.
+    expect: >-
+      The detector reports the event (hatching, or signal onset) within a few
+      timepoints of when you see it in the projections. Note the timepoint
+      you saw it and the one it was reported at.
+    where: >-
+      sessions/<session>/events.jsonl and timeline.jsonl for the detection.
+      An ImportError or "detector" traceback in the gently log means the
+      installed gently-perception is older than this build needs.

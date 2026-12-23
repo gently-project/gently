@@ -1,0 +1,21 @@
+feature: A plan item can be set up on Devices from the Projects page, and its run is filed under it
+pr: [392]
+essence: >-
+  The handoff was driven as far as the filled-in pane. A run was never
+  started from it, so "Start files this run under the item" is untested, and
+  a start needs a microscope.
+needs:
+  rig: Two calibrated embryos and a project with one planned imaging item.
+  time: 5 minutes
+  risk: Two timepoints of light on two embryos.
+checks:
+  - id: start-files-the-run-under-the-item
+    do: |-
+      1. Plans > the project > Plan > the imaging item > Set up on Devices.
+      2. On the pane, set 2 timepoints and press Start. Let it finish.
+      3. Go back to the item on the Projects page.
+    expect: >-
+      The pane opens with the item's cadence and the plan-item banner. After
+      the run, the item is in progress and lists this session; the session
+      shows the project as its home.
+    where: project_id in sessions/<session>/session.yaml, and the item's sessions on the Projects page.

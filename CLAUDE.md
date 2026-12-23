@@ -74,6 +74,11 @@ and that changes — read it rather than trusting a list here. What stays true:
   program and fails on a name it cannot find. A new global that one script
   reads from another, hung on `window` or defined in a file that also has
   `module.exports`, needs a line in `tests/js/ui-globals.d.ts`.
+- **A change to what the instrument does carries its rig check.** Add or
+  update `rig_checks/<slug>.yaml`: the one or few things only the real
+  microscope can show (template in CONTRIBUTING.md). `just rig-checks` lists
+  what a rig has not yet passed; results stay on the rig, in
+  `config/rig_checks.jsonl`.
 - **Prototypes go in `scratch/`.** The commit hook's mypy reads the whole
   tree, so an untracked script anywhere else fails every commit. `scratch/` is
   gitignored, and ruff and mypy pass over what git ignores.
@@ -193,6 +198,7 @@ D:/Gently3/
     hardware.yaml
     rail_cards.json                        # which of Operate's folding cards are open — the rig's, written as pressed
     device_limits.yaml                     # the devices' bounds where the rig has set its own (head floor, focus, laser power…), and every change
+    rig_checks.jsonl                       # what each rig check (rig_checks/*.yaml in the repo) showed on this rig: outcome, note, who, build; appended
   incoming/{uuid}.tif                      # transient device staging
 ```
 

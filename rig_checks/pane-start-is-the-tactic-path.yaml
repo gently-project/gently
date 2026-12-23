@@ -1,0 +1,35 @@
+feature: Start on the Acquisition pane starts a run the way a saved tactic and the agent do
+pr: [393]
+awaits_pr: 393
+essence: >-
+  Run start is the part of gently trusted on hardware, and this moves it onto
+  another code path that has only met a fake microscope. The rig shows that
+  the pane's numbers still reach the camera, the lasers and both sides, in
+  the order the hardware needs.
+needs:
+  rig: Two calibrated embryos with a side-B fit. Lasers on. Run it on the simulated rig first (just sim, just sim-app).
+  time: 30 minutes
+  risk: About ten volumes of light on two embryos. Stage moves between embryos.
+checks:
+  - id: plain-run
+    do: >-
+      Acquisition pane: 40 slices, 5 ms, preset "488 only", 488 at 3 %, every
+      2 min, 3 timepoints. Start.
+    expect: >-
+      The volumes are 40 slices at 5 ms on 488 alone, and the run ends after
+      3. The run view shows one "Adaptive timelapse" tactic that goes to done.
+    where: >-
+      sessions/<session>/acquisition.yaml (num_slices 40, mode adaptive) and
+      the shape in each volume's .meta.yaml.
+  - id: both-sides
+    do: The same run with views "A and B".
+    expect: Each round takes both paths for each embryo.
+    where: The hardware sequence on the session page; the volumes written per round.
+  - id: brightfield-only
+    do: SPIM off, overview on, 4 frames. Start.
+    expect: No laser line comes on, no embryo's slices or exposure change, and four frames are written.
+    where: The laser controller during the run; the embryos' settings on the pane afterwards; the frames in the session folder.
+  - id: resume
+    do: Stop gently in the middle of a run, start it again and continue the session. Press Continue.
+    expect: The pane comes back on the same embryos, mode and plan, and Continue brings the same tactic back to active rather than adding a second.
+    where: The tactics on the run view, and sessions/<session>/timelapse.yaml.

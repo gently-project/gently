@@ -50,6 +50,11 @@ sim *args:
 sim-app *args:
     {{ run }} python launch_gently.py --no-api --no-auth --no-browser {{ args }}
 
+# What this build has yet to show on a real microscope. `just rig-checks record <id> passed|failed|skipped what was seen` records one. At the rig, name its storage: `just rig-checks --storage D:\Gently3 ...`.
+[group('check')]
+rig-checks *args:
+    {{ run }} python -m gently.harness.rig_checks {{ args }}
+
 # The Python suite on every core, about a minute. `just test tests/test_x.py -k name` narrows it.
 [group('check')]
 test *args="-n auto":

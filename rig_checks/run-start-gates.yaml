@@ -1,0 +1,42 @@
+feature: A run is refused where it starts, and the agent starts one the way a saved tactic does
+pr: [382]
+essence: >-
+  The two refusals read the real calibration fits and the laser controller's
+  own power readback. The tests gave both to a fake client, so only the rig
+  shows that a line left high by hand is seen, and that a run the agent starts
+  images with the plan's settings.
+needs:
+  rig: A dish with three embryos, two calibrated and one not. Lasers on. The agent on (an API key).
+  time: 15 minutes
+  risk: A few volumes of light on two embryos. Stage moves between embryos.
+checks:
+  - id: uncalibrated-refused
+    do: |-
+      1. Devices > Acquisition: select all three embryos, volumes on, 2 timepoints.
+      2. Press Start.
+    ask: Start a timelapse on all three embryos, 2 timepoints.
+    expect: >-
+      Refused, naming the embryo with no calibration. No laser comes on, the
+      stage does not move, the laser preset is as it was.
+    where: >-
+      The toast (or the agent's reply). A run starting anyway shows as volumes
+      under embryos/<uncalibrated id>/volumes/ in the session folder.
+  - id: line-left-high-refused
+    do: |-
+      1. In Light, set 561 to 50 % by hand.
+      2. Acquisition: the two calibrated embryos, preset "488 and 561", no 561 power in the plan. Start.
+      3. Give 561 a power in the plan (2 %). Start again.
+    expect: >-
+      Step 2 is refused and the message names 561; nothing fires. Step 3
+      starts, and 561 runs at 2 %, not 50 %.
+    where: The toast; the laser controller's own display for the power 561 ran at.
+  - id: agent-run-is-on-the-plan
+    do: Type the ask sentence to the agent, then watch Devices > Acquisition and the run view.
+    ask: Start a timelapse on the two calibrated embryos, 30 slices, 5 ms, every 2 minutes, 2 timepoints.
+    expect: >-
+      The run appears on the Operate pane as an active tactic that Pause and
+      Stop act on. The session folder has acquisition.yaml with num_slices 30,
+      and each volume is 30 slices.
+    where: >-
+      sessions/<session>/acquisition.yaml, and the shape in
+      embryos/<id>/volumes/t0000.meta.yaml.

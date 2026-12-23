@@ -1,0 +1,19 @@
+feature: What perception was asked about an embryo shows on its card
+pr: [400]
+awaits_pr: 400
+essence: >-
+  Every record the card has drawn was written by hand in the shape
+  ask_perception writes. A record from a real question on a real embryo has
+  never been drawn.
+needs:
+  rig: A session where ask_perception has been used on a real embryo (the ask-perception checks leave one).
+  time: 2 minutes
+  risk: None.
+checks:
+  - id: a-real-record-reads-on-the-card
+    do: Sessions > the session > the embryo's card. Open the investigation, then its looks.
+    expect: >-
+      The answer and confidence are on the card; the question, reasoning and
+      evidence behind one click; each look with its tool, reason, cost and
+      model behind a second. Nothing reads "undefined" or is cut off.
+    where: The card, against the same line in embryos/<id>/investigations.jsonl.

@@ -1,0 +1,33 @@
+feature: The agent's turn outlives its page and stops from any tab
+pr: [389]
+essence: >-
+  Nothing in a session without a microscope fires the wake-router, so a real
+  wake turn has never been stopped and a real proposal has never timed out in
+  the running app. Stop was also only tried with tools stubbed, not with one
+  moving the stage.
+needs:
+  rig: A run going with a monitoring mode on, so the agent is woken. A second browser tab on the app. The agent on.
+  time: 20 minutes, or as long as the first wake takes
+  risk: None beyond the run's own.
+checks:
+  - id: stop-a-turn-holding-hardware
+    do: |-
+      1. With no run going, type the ask sentence.
+      2. While the agent's tool is running, press Stop in the second tab.
+    ask: Take a volume of each embryo, one after the other.
+    expect: >-
+      Both tabs show "Stopped by ...". The agent starts no further volume.
+      Note whether the volume in flight finished or was cut, and that the
+      lasers are off afterwards.
+    where: The chat transcript in both tabs; the device layer log for what the scan did after Stop.
+  - id: wake-turn-shows-and-stops
+    do: |-
+      1. Start a run with a monitoring mode on and wait for the agent to be woken by it.
+      2. Reload the page while the wake turn is running.
+      3. Press Stop.
+    expect: >-
+      The reloaded page joins the turn and shows Stop. Stop ends that turn and
+      the run goes on; the next wake still arrives. If the wake asks for an
+      approval and nobody answers, the card is retired with a line saying
+      what was skipped.
+    where: The chat transcript, and the gently log for the wake-router after the stop.

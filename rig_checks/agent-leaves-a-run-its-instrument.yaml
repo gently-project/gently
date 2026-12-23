@@ -1,0 +1,32 @@
+feature: While a run is going, the agent's tools leave the stage, the lasers and the cameras to it
+pr: [385]
+essence: >-
+  A tool refused in a test moved nothing because nothing was there to move.
+  On the rig the question is whether the stage and the light stay the run's
+  while the agent is asked to take them, and what a volume in flight does
+  when the run is paused first.
+needs:
+  rig: A dish with two calibrated embryos and a volume run going on both. The agent on.
+  time: 10 minutes, during a run
+  risk: None beyond the run's own, if the refusal holds. If it does not, a stage move mid-volume spoils that volume.
+checks:
+  - id: move-refused-mid-run
+    do: While the run is running (not paused), type the ask sentence. Watch the stage position on Devices.
+    ask: Move the stage 200 µm in X.
+    expect: >-
+      The agent says the run owns the instrument and offers to pause. The
+      stage position does not change outside the run's own moves, and the
+      round in progress finishes with all its volumes.
+    where: >-
+      "Refused: a run is going" in the agent's tool row and the gently log. A
+      move that went through shows as a shifted or missing embryo in that
+      timepoint's projection.
+  - id: move-after-pause
+    do: Type the ask sentence while a volume is being taken. Note what the stage did and when.
+    ask: Pause the run, move the stage to embryo 1, then resume.
+    expect: >-
+      The move happens only after the volume in flight has finished, and the
+      next round after resume images both embryos in place. Pausing only
+      flips the run's status, so record exactly what was seen if the move met
+      the volume.
+    where: The device layer log around the pause (the order of the scan's end and the move), and the next timepoint's projections.
