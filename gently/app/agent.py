@@ -1032,7 +1032,7 @@ class MicroscopyAgent:
                 try:
                     data = event.data
                     if data.get("skipped") or data.get("detector_name") != "perception":
-                        return  # ignore recheck-skips and role=test pseudo-stages
+                        return  # ignore recheck-skips and other questions' answers
                     embryo_id = data.get("embryo_id")
                     stage = data.get("stage")
                     # 'no_object' is an empty-field sentinel, not a developmental
@@ -1559,6 +1559,7 @@ class MicroscopyAgent:
                 "uid": row.get("embryo_uid"),
                 "user_label": row.get("nickname"),
                 "role": src_role,
+                "profile": row.get("profile") or {},
             }
 
         # Fallback: JSON snapshot (legacy path)
@@ -1613,6 +1614,7 @@ class MicroscopyAgent:
                 )
 
                 embryo = self.experiment.embryos[embryo_id]
+                embryo.profile = dict(embryo_data.get("profile") or {})
                 embryo.nickname = embryo_data.get("nickname")
                 embryo.interval_seconds = embryo_data.get("interval_seconds")
                 embryo.num_slices = embryo_data.get("num_slices", 50)

@@ -49,7 +49,15 @@ MANIFEST = {
         "projections": "t{NNNN}.jpg — max-intensity JPEG projections",
         "traces": "t{NNNN}.json — complete perception record per timepoint",
         "predictions.jsonl": (
-            "One-line-per-timepoint summary: {timepoint, stage, confidence, timestamp}"
+            "The stage question only, one line per timepoint: "
+            "{timepoint, stage, confidence, timestamp}. Real stages, never another answer."
+        ),
+        "investigations.jsonl": (
+            "Every other reading from perception, one line each: {question, by, asked, answer, "
+            "stated_confidence, reasoning, evidence, details, looks, trace, timepoint, asked_at}. "
+            "by is 'run' for a standing question answered on each volume, 'agent' or 'operator' "
+            "for one asked once. stated_confidence is the model's own statement, kept for audit "
+            "and read by nothing."
         ),
         "ground_truth.yaml": "Human annotations: [{stage, start_timepoint, end_timepoint}]",
     },

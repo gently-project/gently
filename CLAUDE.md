@@ -147,14 +147,14 @@ D:/Gently3/
       snapshots/{source}_{stem}.tif
       removed/{embryo_id}__{YYYYMMDD_HHMMSS}/  # an embryo taken off the list: its whole folder, restorable
       embryos/{embryo_id}/
-        embryo.yaml                        # position, calibration, uid
+        embryo.yaml                        # position, calibration, uid, role, profile (the embryo's own changes to its role's preset)
         calibration/{YYYYMMDD_HHMMSS}/     # one calibration run's evidence
           calibration.yaml                 # what was asked, the outcome, the fit
           frames.jsonl                     # one line per image, with its score
           frames/NNN_{kind}_....tif        # the exposures, unscaled
           plots/NNN_{kind}.png             # focus curves, montage, summary
-        predictions.jsonl                  # per-timepoint summary
-        investigations.jsonl               # questions put to perception: the answer, what it looked at, what it cost
+        predictions.jsonl                  # the stage question only: one real stage per timepoint, never another answer
+        investigations.jsonl               # every other reading from perception: {question, by, answer, …}; by=run for a standing question answered each volume, agent/operator for one asked once
         ground_truth.yaml                  # human annotations
         timelapse.mp4
         volumes/t{NNNN}.tif
@@ -236,6 +236,31 @@ grep -E "ERROR|Traceback" "$LOGS"/gently_*.log
 Perception is handled by `gently-perception` (separate repo:
 `gently-project/gently-perception` — this is what CI clones and what
 `pyproject.toml` expects beside this repo), installed as a pip dependency. The timelapse orchestrator uses `Perceiver()` from `gently_perception` — a self-contained system that loads its own examples and accumulates per-embryo context through sequential calls.
+
+### Readings and standing questions
+
+Every answer perception gives about an embryo at a timepoint is a *reading*, one
+record shape whatever was asked (`gently/harness/questions.py`). A *standing
+question* is one the run answers on every volume of an embryo: `stage`, an
+organism's own (`reporter_signal`, declared in `gently/organisms/celegans/questions.py`),
+or one in someone's words, added with the agent's `watch_for` or
+`PUT /api/embryos/{id}/questions`. A role is a preset of them; an embryo's own
+changes are its `profile` in `embryo.yaml`, and `profile_of()` in
+`gently/harness/roles.py` is the only place that resolves the two. Do not look
+a role up in `REGISTRY` to decide how an embryo runs.
+
+- **One storage rule.** `predictions.jsonl` holds the `stage` question only.
+  Every other reading, standing (`by: run`) or asked once (`by: agent`), goes to
+  `investigations.jsonl`.
+- **One seam.** `TimelapseOrchestrator._answer()` is the only place that knows
+  how a question gets its answer; `_take_reading()` records, emits and runs the
+  rules from the reading alone.
+- **No confidence.** A model's statement of its own confidence is kept on disk
+  as `stated_confidence` and read by nothing: no rule, stop, event or payload.
+  Certainty is `confirm_timepoints` (the same answer N more readings running)
+  and `stable_for`.
+- **Watch-only rules** (`watch_only=True`) are evaluated in full and change
+  nothing; their `TRIGGER_FIRED` carries `would_have`.
 
 ## Device Layer
 

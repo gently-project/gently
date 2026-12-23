@@ -38,6 +38,7 @@ class EmbryoInfo(TypedDict, total=False):
     calibration: dict | None
     role: str | None  # key into gently.harness.roles.REGISTRY
     strain: str | None  # free-form biological sample descriptor, e.g. "pan-nuclear GFP"
+    profile: dict | None  # the embryo's own changes to its role's preset (roles.profile_of)
     created_at: str
 
 

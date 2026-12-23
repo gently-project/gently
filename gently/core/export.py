@@ -17,7 +17,7 @@ cannot touch the session.
 
     <dest>/<session folder name>/
         README.txt
-        embryos.csv  stage_calls.csv  events.csv  temperature.csv
+        embryos.csv  stage_calls.csv  readings.csv  events.csv  temperature.csv
         metadata/    session.yaml acquisition.yaml timelapse.yaml events.jsonl
                      temperature.jsonl conversation.json
         <label>/     volumes/<label>_t0001.tif …   volumes.csv
@@ -1321,7 +1321,7 @@ def export_session(
         + sum(
             len(store.list_projection_timepoints(session_id, e["embryo_id"]) or []) for e in embryos
         )
-        + 6
+        + 7
     )
     done = 0
 
@@ -1419,6 +1419,39 @@ def export_session(
         ["label", "embryo_id", "timepoint", "stage", "confidence", "transitional", "reasoning"],
     )
     step("stage_calls.csv")
+
+    # Every other answer perception gave: the run's standing questions (a
+    # reporter's signal among them) and what was asked once.
+    _write_csv(
+        out / "readings.csv",
+        [
+            {
+                "label": labels.get(str(e["embryo_id"]), e["embryo_id"]),
+                "embryo_id": e["embryo_id"],
+                "timepoint": r.get("timepoint"),
+                "question": r.get("question"),
+                "asked": r.get("asked"),
+                "answer": r.get("answer"),
+                "by": r.get("by"),
+                "reasoning": r.get("reasoning"),
+                "details": json.dumps(r.get("details"), default=str) if r.get("details") else "",
+            }
+            for e in embryos
+            for r in store.get_investigations(session_id, e["embryo_id"])
+        ],
+        [
+            "label",
+            "embryo_id",
+            "timepoint",
+            "question",
+            "asked",
+            "answer",
+            "by",
+            "reasoning",
+            "details",
+        ],
+    )
+    step("readings.csv")
 
     events = [
         {
@@ -1720,7 +1753,7 @@ def export_session(
         " bf/bf.csv says when and where",
         "  bf/references/<record>/                  dark and flat-field references;"
         " brightfield.yaml says light, exposure, frames averaged, checks",
-        "  embryos.csv, stage_calls.csv, events.csv, temperature.csv",
+        "  embryos.csv, stage_calls.csv, readings.csv, events.csv, temperature.csv",
         "  metadata/                                 the session's own files, as kept"
         " (YAML/JSONL/JSON)",
         "",

@@ -67,7 +67,10 @@ def test_a_line_cut_short_is_passed_over(tmp_path):
     path = store._embryo_dir(SID, "embryo_1") / "investigations.jsonl"
     with path.open("a") as f:
         f.write('{"asked": "cut sh')
-    assert store.get_investigations(SID, "embryo_1") == [BLANK]
+    # A record from before readings had a name reads as the agent's, asked once.
+    assert store.get_investigations(SID, "embryo_1") == [
+        {**BLANK, "by": "agent", "question": "ask"}
+    ]
 
 
 @pytest.fixture(scope="module")

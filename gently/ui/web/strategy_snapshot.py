@@ -385,14 +385,16 @@ def _humanize_rule_name(name: str) -> str:
 def _interval_when_text(r: dict) -> str:
     parts = []
     if r.get("trigger_stage"):
-        parts.append(f"stage = {r['trigger_stage']}")
+        parts.append(f"{r.get('trigger_question') or 'stage'} = {r['trigger_stage']}")
     if r.get("trigger_detector"):
         parts.append(f"detector = {r['trigger_detector']}")
     return " AND ".join(parts) or "(no predicate)"
 
 
 def _interval_then_text(r: dict) -> str:
-    return f"interval -> {r.get('new_interval_seconds', '?')}s"
+    return f"interval -> {r.get('new_interval_seconds', '?')}s" + (
+        " (watch only: nothing changes)" if r.get("watch_only") else ""
+    )
 
 
 def _power_when_text(r: dict) -> str:
@@ -400,7 +402,7 @@ def _power_when_text(r: dict) -> str:
     if r.get("trigger_intensity_levels"):
         parts.append("intensity = " + "/".join(r["trigger_intensity_levels"]))
     if r.get("trigger_stage"):
-        parts.append(f"stage = {r['trigger_stage']}")
+        parts.append(f"{r.get('trigger_question') or 'stage'} = {r['trigger_stage']}")
     if r.get("trigger_detector"):
         parts.append(f"detector = {r['trigger_detector']}")
     return " AND ".join(parts) or "(no predicate)"
@@ -499,10 +501,8 @@ def _build_embryos_static(
     Dynamic fields (phases, trigger_events, power_history_488) are seeded
     with their initial values here and filled in by ``_replay_timeline``.
     """
-    try:
-        from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-    except Exception:
-        ROLE_REGISTRY = {}
+    from gently.harness.roles import REGISTRY as ROLE_REGISTRY
+    from gently.harness.roles import profile_of
 
     out: list[dict] = []
     # Sort embryo ids so the snapshot is deterministic.
@@ -512,7 +512,8 @@ def _build_embryos_static(
         role_def = ROLE_REGISTRY.get(role)
         color = role_def.ui_color if role_def else "#888"
         icon = _ROLE_ICONS.get(role_def.ui_icon if role_def else "circle", "●")
-        mult = role_def.photodose_budget_multiplier if role_def else 1.0
+        # The checkpoint carries a copy of the embryo's own profile.
+        mult = profile_of({"role": role, "profile": ed.get("profile")}).photodose_budget_multiplier
         dose_budget_ms = (
             float(dose_budget_base_ms) * float(mult) if dose_budget_base_ms is not None else 0.0
         )

@@ -24,6 +24,10 @@ class StopConditionType(Enum):
     # Phase 8: stop when every role='test' embryo has hatched
     # (via the dopaminergic detector setting hatching_status.hatched=True).
     ALL_TEST_HATCHED = "all_test_hatched"
+    # Stop when a standing question's latest answer is one of the named ones,
+    # confirm_timepoints + 1 readings running. value = the question's name,
+    # target_stages = the answers.
+    ANSWER = "answer"
     # Legacy aliases (kept for backward compatibility with serialized data)
     HATCHING = "hatching"
     COMMA_STAGE = "comma_stage"
@@ -34,19 +38,42 @@ class IntervalRule:
     """
     Rule for automatically adjusting acquisition interval.
 
-    Triggers when a condition is met (detector fires, stage reached, etc.)
+    Triggers when a condition is met (detector fires, an answer is given, etc.)
     Scope: a match for embryo X applies the cadence change to embryo X only.
     ``applies_to`` filters which embryos this rule listens to — it is not a
     fan-out target list.
+
+    ``trigger_answer`` is the answer that fires it, to ``trigger_question``
+    when one is named (else to any built-in question: a stage, or the
+    reporter's ``lit_up``). ``trigger_stage`` is the older name for
+    ``trigger_answer``; the two always hold the same word. Certainty is asked
+    for with ``confirm_timepoints``: the same answer that many more readings
+    running. No rule reads a model's stated confidence.
+
+    A ``watch_only`` rule is evaluated like any other and changes nothing: it
+    says what it would have done.
     """
 
     name: str
     trigger_detector: str | None = None  # Detector name that triggers this rule
-    trigger_stage: str | None = None  # Stage name that triggers (comma, pretzel, etc.)
+    trigger_stage: str | None = None  # Older name for trigger_answer
     new_interval_seconds: float = 30.0  # New interval when triggered
     applies_to: list[str] | None = None  # Embryo IDs this rule listens to (None = all)
     confirm_timepoints: int = 0  # require N consecutive trigger matches before firing
     one_time: bool = True  # Only apply once per embryo
+    trigger_question: str | None = None  # Standing question the answer is to
+    trigger_answer: str | None = None
+    watch_only: bool = False
+
+    def __post_init__(self) -> None:
+        self.trigger_answer = self.trigger_stage = self.trigger_answer or self.trigger_stage
+
+    def hears(self, question: str | None, custom: bool = False) -> bool:
+        """Whether a reading of this question is this rule's to judge. One it
+        does not hear neither fires it nor breaks its run of matches."""
+        if self.trigger_question:
+            return question == self.trigger_question
+        return not custom
 
     def matches(
         self,
@@ -54,13 +81,13 @@ class IntervalRule:
         detector_name: str | None = None,
         stage: str | None = None,
     ) -> bool:
-        """Check if this rule should trigger"""
+        """Check if this rule should trigger. ``stage`` is the reading's answer."""
         if self.applies_to and embryo_id not in self.applies_to:
             return False
 
         if self.trigger_detector and detector_name == self.trigger_detector:
             return True
-        if self.trigger_stage and stage == self.trigger_stage:
+        if self.trigger_answer and stage == self.trigger_answer:
             return True
 
         return False
@@ -92,6 +119,19 @@ class PowerRule:
     applies_to: list[str] | None = None
     confirm_timepoints: int = 0  # require N consecutive firings before applying
     one_time: bool = False  # default: fire repeatedly for ramps
+    # As on IntervalRule: the answer that fires it, the question it is to, and
+    # whether the rule only says what it would have done.
+    trigger_question: str | None = None
+    trigger_answer: str | None = None
+    watch_only: bool = False
+
+    def __post_init__(self) -> None:
+        self.trigger_answer = self.trigger_stage = self.trigger_answer or self.trigger_stage
+
+    def hears(self, question: str | None, custom: bool = False) -> bool:
+        if self.trigger_question:
+            return question == self.trigger_question
+        return not custom
 
     def matches(
         self,
@@ -108,7 +148,7 @@ class PowerRule:
         # with the detector filter above (already applied).
         if self.trigger_intensity_levels and intensity_level in self.trigger_intensity_levels:
             return True
-        if self.trigger_stage and stage == self.trigger_stage:
+        if self.trigger_answer and stage == self.trigger_answer:
             return True
         # If only trigger_detector was set (no further filter), require an
         # explicit predicate match to avoid firing on every detection.
@@ -212,6 +252,11 @@ class StopCondition:
                 return f"{cond.value}h duration"
             elif cond.condition_type == StopConditionType.ALL_TERMINAL:
                 return "all_terminal"
+            elif cond.condition_type == StopConditionType.ANSWER:
+                answers = ",".join(sorted(cond.target_stages or ()))
+                # Written the way parse() reads it.
+                more = f"+{cond.confirm_timepoints}" if cond.confirm_timepoints else ""
+                return f"answer:{cond.value}={answers}{more}"
             else:
                 return str(cond.condition_type.value)
 
@@ -263,6 +308,19 @@ class StopCondition:
         )
 
     @classmethod
+    def on_answer(
+        cls, question: str, answers: set[str], confirm_timepoints: int = 0
+    ) -> "StopCondition":
+        """Stop when ``question``'s latest answer on this embryo is one of
+        ``answers``, ``confirm_timepoints`` + 1 readings running."""
+        return cls(
+            StopConditionType.ANSWER,
+            value=question,
+            target_stages=set(answers),
+            confirm_timepoints=confirm_timepoints,
+        )
+
+    @classmethod
     def composite(cls, *conditions: "StopCondition") -> "StopCondition":
         """Create a composite stop condition from multiple conditions (OR logic)."""
         if not conditions:
@@ -304,6 +362,12 @@ class StopCondition:
                 return cls.manual()
             elif s in ("all_test_hatched", "test_hatched"):
                 return cls.all_test_hatched(confirm_timepoints=confirm_timepoints)
+            elif s.startswith("answer:") and "=" in s:
+                question, _, answers = s[len("answer:") :].partition("=")
+                wanted = {a.strip() for a in answers.split(",") if a.strip()}
+                if not question.strip() or not wanted:
+                    raise ValueError("an answer ending reads answer:QUESTION=WORD[,WORD]")
+                return cls.on_answer(question.strip(), wanted, confirm_timepoints)
             elif s.startswith("timepoints:"):
                 n = int(s.split(":")[1])
                 return cls.fixed_timepoints(n)
@@ -332,7 +396,7 @@ class StopCondition:
 def stop_endings() -> str:
     """The endings a run has, as one line for whoever named one it has not."""
     stages = ", ".join(get_organism().STOP_CONDITIONS)
-    return f"manual, timepoints:N, duration:Xh, all_test_hatched, {stages}"
+    return f"manual, timepoints:N, duration:Xh, all_test_hatched, answer:QUESTION=WORD, {stages}"
 
 
 # EmbryoAcquisitionState was removed in Phase 1.5 of the consolidation.

@@ -115,7 +115,7 @@ def test_test_role_fields_unchanged():
     assert role.ui_color == "#d55e00"
     assert role.ui_icon == "star"
     assert role.photodose_budget_multiplier == 1.0
-    assert role.detector_name == "dopaminergic_signal"
+    assert role.questions == ("reporter_signal",)
     assert role.no_object_consecutive_terminal == 5
 
 
@@ -125,7 +125,7 @@ def test_calibration_role_fields_unchanged():
     assert role.ui_color == "#56b4e9"
     assert role.ui_icon == "diamond"
     assert role.photodose_budget_multiplier == 10.0
-    assert role.detector_name == "perception"
+    assert role.questions == ("stage",)
     assert role.no_object_consecutive_terminal == 2
 
 
@@ -134,7 +134,7 @@ def test_unassigned_role_fields_unchanged():
     assert role.name == "unassigned"
     assert role.ui_color == "#999999"
     assert role.ui_icon == "circle"
-    assert role.detector_name is None
+    assert role.questions == ()
     assert role.no_object_consecutive_terminal is None
 
 
@@ -152,7 +152,7 @@ def test_default_role_is_lineaging():
     route": an embryo nobody has said anything about is staged, not read by a
     reporter detector it may not carry."""
     assert DEFAULT_ROLE == "lineaging"
-    assert REGISTRY[DEFAULT_ROLE].detector_name == "perception"
+    assert REGISTRY[DEFAULT_ROLE].questions == ("stage",)
 
 
 # ---------------------------------------------------------------------------

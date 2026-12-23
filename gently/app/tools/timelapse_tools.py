@@ -4,7 +4,7 @@ Timelapse Orchestration Tools
 Tools for managing adaptive timelapse acquisitions.
 """
 
-from gently.harness.roles import DEFAULT_ROLE
+from gently.harness.roles import DEFAULT_ROLE, profile_of
 from gently.harness.tools.helpers import (
     get_embryo_or_error,
     require_agent,
@@ -472,6 +472,10 @@ def add_stop_condition(embryo_id: str, condition: str, context: dict | None = No
         - "comma" or "comma_stage" - stop at comma stage
         - "duration:10" or "duration:10h" - stop after 10 hours
         - "timepoints:100" - stop after 100 timepoints
+        - "answer:QUESTION=WORD[,WORD]" - stop when the embryo's standing
+          question QUESTION answers one of the words (e.g.
+          "answer:reporter_signal=lit_up"); "+N" asks for N more readings
+          running with that answer first
 
     Examples
     --------
@@ -518,8 +522,15 @@ def add_stop_condition(embryo_id: str, condition: str, context: dict | None = No
 @tool(
     name="add_interval_speedup_rule",
     description=(
-        "Add a rule to automatically speed up imaging when a developmental stage is"
-        " reached (e.g., 'speed up to 30s when 3fold stage detected')"
+        "Add a rule that changes an embryo's imaging interval when perception gives a"
+        " named answer: a developmental stage by default (e.g. 'speed up to 30s when"
+        " 3fold is read'), or, with trigger_question, an answer to any of the embryo's"
+        " standing questions, including one added with watch_for that has a fixed set of"
+        " answers. To require certainty set confirm_timepoints: the same answer that many"
+        " more readings running (there is no confidence to threshold on). Set"
+        " watch_only to have the rule evaluated without changing the interval: it"
+        " records on the timeline what it would have done, which is how to find out how"
+        " often a reading gives a false alarm before trusting it with the microscope."
     ),
     category=ToolCategory.EXPERIMENT,
 )
@@ -527,9 +538,28 @@ def add_interval_speedup_rule(
     trigger_stage: str,
     new_interval_seconds: float = 30.0,
     embryo_ids: list[str] | None = None,
+    trigger_question: str | None = None,
+    confirm_timepoints: int = 0,
+    watch_only: bool = False,
     context: dict | None = None,
 ) -> str:
-    """Add interval speedup rule based on developmental stage"""
+    """Add an interval rule on an answer from perception.
+
+    Parameters
+    ----------
+    trigger_stage : str
+        The answer that fires the rule: a stage, or an answer to trigger_question.
+    new_interval_seconds : float
+        The interval the embryo that gave the answer goes to.
+    embryo_ids : list of str
+        Only these embryos (default: all).
+    trigger_question : str
+        The standing question the answer is to (default: the stage).
+    confirm_timepoints : int
+        Fire only after the same answer this many more readings running.
+    watch_only : bool
+        Change nothing; record what the rule would have done.
+    """
     agent, err = require_agent(context)
     if err:
         return err
@@ -542,11 +572,16 @@ def add_interval_speedup_rule(
         stage_name=trigger_stage,
         new_interval_seconds=new_interval_seconds,
         embryo_ids=embryo_ids,
+        question=trigger_question,
+        confirm_timepoints=confirm_timepoints,
+        watch_only=watch_only,
     )
 
     msg = (
-        f"Added interval rule: speed up to {new_interval_seconds}s when"
-        f" '{trigger_stage}' stage is reached"
+        f"Added {'watch-only ' if watch_only else ''}interval rule: "
+        f"{'would go' if watch_only else 'go'} to {new_interval_seconds}s when"
+        f" {trigger_question or 'stage'} is '{trigger_stage}'"
+        + (f" {confirm_timepoints + 1} readings running" if confirm_timepoints else "")
     )
     if embryo_ids:
         msg += f" (for embryos: {', '.join(embryo_ids)})"
@@ -899,10 +934,6 @@ def set_photodose_budget(
     resumed = []
     if resume_paused:
         states = getattr(orchestrator, "_embryo_states", {}) or {}
-        try:
-            from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-        except Exception:
-            ROLE_REGISTRY = {}
         for eid in prev_exceeded:
             e = states.get(eid)
             if e is None or getattr(e, "cadence_phase", None) != "paused":
@@ -910,12 +941,7 @@ def set_photodose_budget(
             # Only resume if the embryo is now UNDER the new budget (or the cap
             # was disabled); otherwise it would just immediately re-pause.
             if base_dose_budget_ms is not None:
-                rdef = (
-                    ROLE_REGISTRY.get(getattr(e, "role", DEFAULT_ROLE))
-                    if hasattr(ROLE_REGISTRY, "get")
-                    else None
-                )
-                mult = getattr(rdef, "photodose_budget_multiplier", 1.0) if rdef else 1.0
+                mult = profile_of(e).photodose_budget_multiplier
                 if (getattr(e, "total_exposure_ms", 0.0) or 0.0) > base_dose_budget_ms * mult:
                     continue
             orchestrator.transition_cadence(
@@ -950,17 +976,12 @@ def get_photodose_status(context: dict | None = None) -> str:
         lines = ["Photodose budget: DISABLED (no cap).", ""]
     else:
         lines = [f"Photodose budget: {base:.0f} ms base (scaled per role).", ""]
-    try:
-        from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-    except Exception:
-        ROLE_REGISTRY = {}
     for eid in sorted(states):
         e = states[eid]
         used = getattr(e, "total_exposure_ms", 0.0) or 0.0
         role = getattr(e, "role", DEFAULT_ROLE)
         if base is not None:
-            rdef = ROLE_REGISTRY.get(role) if hasattr(ROLE_REGISTRY, "get") else None
-            mult = getattr(rdef, "photodose_budget_multiplier", 1.0) if rdef else 1.0
+            mult = profile_of(e).photodose_budget_multiplier
             cap = base * mult
             pct = (used / cap * 100.0) if cap else 0.0
             flag = "  [PAUSED: over budget]" if eid in exceeded else ""
@@ -1030,9 +1051,11 @@ def enable_monitoring_mode(
     name="add_test_onset_speedup",
     description=(
         "Manual / fine-grained version of the onset-speedup rule installed by "
-        "enable_monitoring_mode('expression_monitoring'). Fires on the dopaminergic "
-        "detector's 'lit_up' pseudo-stage (intensity_level >= WEAK) and switches "
+        "enable_monitoring_mode('expression_monitoring'). Fires on the reporter_signal "
+        "question's 'lit_up' answer (intensity_level >= MEDIUM) and switches "
         "matching embryos to `fast_interval` seconds. One-time per embryo. "
+        "watch_only=true evaluates the rule and records what it would have done "
+        "without changing the interval. "
         "WHEN TO USE: only if you need a different fast_interval than the mode's "
         "default (60s), or you want to apply it to a specific embryo subset rather "
         "than all test-role embryos. Otherwise prefer enable_monitoring_mode."
@@ -1042,6 +1065,7 @@ def enable_monitoring_mode(
 def add_test_onset_speedup(
     fast_interval: float = 60.0,
     embryo_ids: list[str] | None = None,
+    watch_only: bool = False,
     context: dict | None = None,
 ) -> str:
     """Install the canonical signal-onset cadence speedup rule."""
@@ -1057,10 +1081,12 @@ def add_test_onset_speedup(
         orchestrator.add_test_onset_speedup(
             fast_interval=fast_interval,
             embryo_ids=embryo_ids,
+            watch_only=watch_only,
         )
         target = ", ".join(embryo_ids) if embryo_ids else "all test-role embryos"
         return (
-            f"Installed test-onset speedup: switch to {fast_interval}s interval "
+            f"Installed {'watch-only ' if watch_only else ''}test-onset speedup: "
+            f"switch to {fast_interval}s interval "
             f"on signal onset for {target}."
         )
     except Exception as e:
@@ -1075,6 +1101,8 @@ def add_test_onset_speedup(
         "ramp: when the dopaminergic detector reports SATURATING, drops 488 laser "
         "power by `step_pct` (never increases) until `floor_pct`. Re-fires each "
         "round signal saturates so the ramp can chase growing signal. "
+        "watch_only=true evaluates the rule and records the step it would have "
+        "taken without touching the laser. "
         "WHEN TO USE: only if the mode's defaults (step 1.0%, floor 2.0%, "
         "ceiling 6.0%) don't fit. Otherwise prefer enable_monitoring_mode."
     ),
@@ -1086,6 +1114,7 @@ def add_test_saturation_rampdown(
     ceiling_pct: float = 6.0,
     confirm_timepoints: int = 0,
     embryo_ids: list[str] | None = None,
+    watch_only: bool = False,
     context: dict | None = None,
 ) -> str:
     """Install the canonical 488 saturation rampdown power rule."""
@@ -1104,10 +1133,12 @@ def add_test_saturation_rampdown(
             ceiling_pct=ceiling_pct,
             confirm_timepoints=confirm_timepoints,
             embryo_ids=embryo_ids,
+            watch_only=watch_only,
         )
         target = ", ".join(embryo_ids) if embryo_ids else "all test-role embryos"
         return (
-            f"Installed 488 saturation rampdown: step={step_pct}%, "
+            f"Installed {'watch-only ' if watch_only else ''}488 saturation rampdown: "
+            f"step={step_pct}%, "
             f"floor={floor_pct}%, ceiling={ceiling_pct}%, "
             f"confirm_timepoints={confirm_timepoints} for {target}."
         )

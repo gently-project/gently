@@ -22,7 +22,7 @@ const stageColor = (() => {
         hatched: '#fef3c7',
     };
     // A reporter's reading, filed as a stage-shaped word (gently/app/orchestration/timelapse.py
-    // reporter_pseudo_stage). Off the ramp on purpose: a signal is not a stage.
+    // reporter_answer). Off the ramp on purpose: a signal is not a stage.
     const SIGNAL = {
         no_signal: '#4b5563', uncertain: '#8b949e', weak_signal: '#d97706', lit_up: '#16a34a', lit_up_saturating: '#dc2626',
     };

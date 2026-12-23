@@ -2697,6 +2697,47 @@ def create_router(server) -> APIRouter:
             logger.debug("notify_embryos_changed failed", exc_info=True)
         return {"success": True, "updated": updated}
 
+    @router.put("/api/embryos/{embryo_id}/questions", dependencies=[Depends(require_control)])
+    async def set_embryo_questions(embryo_id: str, payload: dict = Body(...)):  # noqa: B008
+        """Change an embryo's standing questions: what perception is asked of
+        each of its volumes. The same door the agent's watch_for and
+        stop_watching go through (gently.harness.questions.set_standing), so
+        it works before a run and during one.
+
+        Body, exactly one of:
+          {watch: name-or-words, answers?: [..], every?: N}   add one
+          {drop: name}                                         take one off
+          {questions: [{name} | {asked, choices?, every?}]}    the whole list
+        Returns {embryo_id, questions: [...]}: the standing questions afterwards.
+        """
+        from gently.harness import questions
+
+        agent = _require_agent_with_experiment()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="a JSON object is required")
+        exactly = payload.get("questions")
+        if exactly is not None and not (
+            isinstance(exactly, list) and all(isinstance(e, dict) for e in exactly)
+        ):
+            raise HTTPException(status_code=400, detail="questions must be a list of objects")
+        try:
+            now = questions.set_standing(
+                agent.experiment,
+                embryo_id,
+                by="operator",
+                watch=payload.get("watch"),
+                answers=payload.get("answers"),
+                every=payload.get("every", 1),
+                drop=payload.get("drop"),
+                exactly=exactly,
+                store=getattr(agent, "store", None),
+                session_id=getattr(agent, "session_id", None),
+            )
+        except ValueError as exc:
+            unknown = embryo_id not in agent.experiment.embryos
+            raise HTTPException(status_code=404 if unknown else 400, detail=str(exc)) from exc
+        return {"embryo_id": embryo_id, "questions": [q.public() for q in now]}
+
     @router.post("/api/operate/run-tactic", dependencies=[Depends(require_control)])
     async def operate_run_tactic(payload: dict = Body(...)):  # noqa: B008
         """Append a tactic to the session Operation Plan and execute it via the

@@ -156,7 +156,10 @@ class TimelapseStateTracker:
         elif event_type == "DETECTOR_EVALUATED":
             # All detector/perception evaluations (with reasoning) - populates reasoning panel
             eid = data.get("embryo_id")
-            if eid:
+            # A custom standing question's answer is not a stage or a detector
+            # finding; the reasoning panel has no place for it yet. It is in
+            # the session payload's `questions`.
+            if eid and not data.get("custom"):
                 timepoint = data.get("timepoint")
                 # Look up projection UID for this timepoint
                 projection_uid = None

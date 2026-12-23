@@ -76,6 +76,22 @@ def _session_text(store: Any, s: dict) -> str:
         except Exception:
             preds = []
         traj = _runs([(int(p.get("timepoint", 0)), str(p.get("predicted_stage"))) for p in preds])
+        # What the run's other standing questions answered (a reporter's signal).
+        try:
+            asked = [
+                r
+                for r in store.get_investigations(sid, eid)
+                if r.get("by") == "run" and r.get("status", "ok") == "ok"
+            ]
+        except Exception:
+            asked = []
+        for name in dict.fromkeys(r.get("question") for r in asked):
+            got = [
+                (int(r.get("timepoint") or 0), str(r.get("answer")))
+                for r in asked
+                if r.get("question") == name
+            ]
+            traj += ("; " if traj else "") + f"{name}: {_runs(sorted(got))}"
         lines.append(
             f"  {e.get('nickname') or eid} ({e.get('role') or 'role unset'}): "
             f"{traj or 'no stage calls'}"

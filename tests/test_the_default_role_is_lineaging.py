@@ -19,7 +19,7 @@ JS = Path(__file__).resolve().parents[1] / "gently" / "ui" / "web" / "static" / 
 
 def test_the_default_is_lineaging_and_lineaging_is_perception():
     assert DEFAULT_ROLE == "lineaging"
-    assert REGISTRY["lineaging"].detector_name == "perception"
+    assert REGISTRY["lineaging"].questions == ("stage",)
     assert REGISTRY["lineaging"].no_object_consecutive_terminal == 5, (
         "the default keeps the old default's patience for an embryo out of frame"
     )

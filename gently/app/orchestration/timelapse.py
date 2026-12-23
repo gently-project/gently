@@ -37,7 +37,8 @@ from gently.core.imaging import (
 from gently.harness import calibration_gate
 from gently.harness.error_log import GlobalErrorLog
 from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
-from gently.harness.roles import DEFAULT_ROLE
+from gently.harness.questions import Question, reading
+from gently.harness.roles import DEFAULT_ROLE, profile_of
 from gently.harness.state import EmbryoState
 from gently.organisms import get_organism
 from gently.settings import settings
@@ -62,30 +63,6 @@ if TYPE_CHECKING:
 TRACE_BASE_PATH = settings.storage.traces_dir
 
 logger = logging.getLogger(__name__)
-
-
-def reporter_pseudo_stage(intensity_level: str | None, has_hatched: bool) -> str:
-    """The stage-shaped word a reporter detector's reading is filed under.
-
-    The rules and the tab read stages, so a reading becomes one. Only MEDIUM
-    and STRONG are ``lit_up`` (the speed-up trigger); WEAK is informational;
-    UNCERTAIN means the classifier would not commit, so nothing fires. NONE
-    is ``no_signal``: a dark reporter, never ``no_object`` — that word is the
-    perception path's empty field, and the role's patience gives up on it.
-    """
-    if intensity_level == "SATURATING":
-        return "lit_up_saturating"
-    if intensity_level in ("STRONG", "MEDIUM"):
-        return "lit_up"
-    if intensity_level == "WEAK":
-        return "weak_signal"
-    if intensity_level == "UNCERTAIN":
-        return "uncertain"
-    if has_hatched:
-        return "hatched"
-    if intensity_level == "NONE":
-        return "no_signal"
-    return intensity_level or "unknown"
 
 
 # The most a laser line may stand at when a run begins and the plan gives it
@@ -262,7 +239,7 @@ class TimelapseOrchestrator:
         self._active_monitoring_modes: list[Any] = []
 
         # Phase 6: calibration data from CalibrationEmbryos. Populated by
-        # ``run_calibration_pipelines()``; consumed by _run_detector as
+        # ``run_calibration_pipelines()``; consumed by _answer_with_detector as
         # detector context["calibration"].
         self._calibration_data: dict[str, Any] | None = None
 
@@ -828,10 +805,7 @@ class TimelapseOrchestrator:
             return False
 
         if self._dose_budget_base_ms is not None and embryo.id not in self._dose_budget_exceeded:
-            from gently.harness.roles import REGISTRY as _ROLE_REGISTRY
-
-            role_def = _ROLE_REGISTRY.get(getattr(embryo, "role", DEFAULT_ROLE))
-            mult = role_def.photodose_budget_multiplier if role_def else 1.0
+            mult = profile_of(embryo).photodose_budget_multiplier
             budget = self._dose_budget_base_ms * mult
             if embryo.total_exposure_ms > budget:
                 embryo.cadence_phase = "paused"
@@ -1485,14 +1459,7 @@ class TimelapseOrchestrator:
                         # emits an EMBRYO_CADENCE_CHANGED event with the new
                         # interval; rely on it to reschedule the embryo.
                         if target_emb is not None and target_emb.cadence_phase == "burst":
-                            from gently.harness.roles import REGISTRY as _ROLE_REGISTRY
-
-                            role_def = _ROLE_REGISTRY.get(target_emb.role)
-                            new_interval = (
-                                role_def.default_cadence_seconds
-                                if role_def is not None
-                                else target_emb.interval_seconds
-                            )
+                            new_interval = profile_of(target_emb).default_cadence_seconds
                             self.transition_cadence(
                                 target_emb,
                                 new_phase="normal",
@@ -1943,18 +1910,15 @@ class TimelapseOrchestrator:
         # detected as "no_object" for N consecutive checks (threshold
         # from the role definition), the canonical signature of an
         # embryo that hatched / drifted out of the FOV.
-        from gently.harness.roles import REGISTRY as _ROLE_REGISTRY
-
-        role = _ROLE_REGISTRY.get(getattr(embryo_state, "role", DEFAULT_ROLE))
+        role = profile_of(embryo_state)
         if (
-            role is not None
-            and role.no_object_consecutive_terminal is not None
+            role.no_object_consecutive_terminal is not None
             and embryo_state.consecutive_no_object >= role.no_object_consecutive_terminal
         ):
             embryo_state.is_complete = True
             embryo_state.completion_reason = (
                 f"no_object x {embryo_state.consecutive_no_object} consecutive "
-                f"(role={role.name} threshold={role.no_object_consecutive_terminal}; "
+                f"(role={role.role} threshold={role.no_object_consecutive_terminal}; "
                 f"likely hatched / out of FOV)"
             )
             logger.info(f"Embryo {embryo_state.id} stopped: {embryo_state.completion_reason}")
@@ -2005,6 +1969,21 @@ class TimelapseOrchestrator:
         """
         if cond.condition_type == StopConditionType.MANUAL:
             # Never auto-stop
+            return None
+
+        elif cond.condition_type == StopConditionType.ANSWER:
+            # The latest answer to a named standing question, the same one
+            # confirm_timepoints + 1 readings running.
+            held = embryo_state.answers.get(str(cond.value)) or {}
+            wanted = {str(a).lower() for a in cond.target_stages or ()}
+            if (
+                str(held.get("answer", "")).lower() in wanted
+                and int(held.get("stable_for") or 0) > cond.confirm_timepoints
+            ):
+                return (
+                    f"{cond.value} answered '{held['answer']}' "
+                    f"x{held.get('stable_for')} (t{held.get('timepoint')})"
+                )
             return None
 
         elif cond.condition_type == StopConditionType.ALL_TEST_HATCHED:
@@ -2219,8 +2198,6 @@ class TimelapseOrchestrator:
 
         # Add embryo to the timelapse: set runtime fields on its EmbryoState
         # and register the reference in _embryo_states.
-        from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-
         embryo = self.experiment.embryos[embryo_id]
         embryo.stop_condition = stop_cond
         embryo.is_complete = False
@@ -2239,10 +2216,7 @@ class TimelapseOrchestrator:
         if self._base_interval_seconds:
             embryo.interval_seconds = self._base_interval_seconds
         elif embryo.interval_seconds is None:
-            role_def = ROLE_REGISTRY.get(embryo.role)
-            embryo.interval_seconds = (
-                role_def.default_cadence_seconds if role_def is not None else 300.0
-            )
+            embryo.interval_seconds = profile_of(embryo).default_cadence_seconds
         embryo.cadence_phase = "normal"
         embryo.next_due_at = datetime.now()  # picked up on next loop tick
 
@@ -2678,6 +2652,10 @@ class TimelapseOrchestrator:
         stage_name: str,
         new_interval_seconds: float = 30.0,
         embryo_ids: list[str] | None = None,
+        *,
+        question: str | None = None,
+        confirm_timepoints: int = 0,
+        watch_only: bool = False,
     ):
         """
         Add a rule to speed up imaging when a stage is reached
@@ -2690,13 +2668,23 @@ class TimelapseOrchestrator:
             New interval after stage reached
         embryo_ids : list, optional
             Only apply to these embryos (None = all)
+        question : str, optional
+            The standing question ``stage_name`` is an answer to. None means a
+            stage (or any built-in question's answer, as it always did).
+        confirm_timepoints : int
+            The same answer this many more readings running before it fires.
+        watch_only : bool
+            Evaluate the rule and say what it would have done; change nothing.
         """
         rule = IntervalRule(
-            name=f"speedup_on_{stage_name}",
-            trigger_stage=stage_name,
+            name=f"speedup_on_{question + '_' if question else ''}{stage_name}",
+            trigger_question=question,
+            trigger_answer=stage_name,
             new_interval_seconds=new_interval_seconds,
             applies_to=embryo_ids,
+            confirm_timepoints=confirm_timepoints,
             one_time=True,
+            watch_only=watch_only,
         )
         self.add_interval_rule(rule)
 
@@ -2737,11 +2725,12 @@ class TimelapseOrchestrator:
         fast_interval: float = 60.0,
         confirm_timepoints: int = 2,
         embryo_ids: list[str] | None = None,
+        watch_only: bool = False,
     ):
         """Install the canonical 'TestEmbryo signal-onset → fast cadence' rule.
 
-        Fires on the ``lit_up`` pseudo-stage emitted by the dopaminergic
-        detector (intensity_level ≥ MEDIUM). Per-source-embryo: the cadence
+        Fires on the reporter question's ``lit_up`` answer (the dopaminergic
+        detector's intensity_level ≥ MEDIUM). Per-source-embryo: the cadence
         change applies only to the embryo whose detection triggered the
         match. ``applies_to`` filters which embryos the rule listens to.
         ``confirm_timepoints`` requires that many additional consecutive
@@ -2755,11 +2744,13 @@ class TimelapseOrchestrator:
             ]
         rule = IntervalRule(
             name="test_onset_speedup",
-            trigger_stage="lit_up",
+            trigger_question="reporter_signal",
+            trigger_answer="lit_up",
             new_interval_seconds=fast_interval,
             applies_to=embryo_ids or None,
             confirm_timepoints=confirm_timepoints,
             one_time=True,
+            watch_only=watch_only,
         )
         self.add_interval_rule(rule)
         logger.info(
@@ -2828,6 +2819,7 @@ class TimelapseOrchestrator:
         ceiling_pct: float = 6.0,
         confirm_timepoints: int = 0,
         embryo_ids: list[str] | None = None,
+        watch_only: bool = False,
     ):
         """Install the canonical 'TestEmbryo saturation → step laser down' rule.
 
@@ -2855,6 +2847,7 @@ class TimelapseOrchestrator:
             applies_to=embryo_ids or None,
             confirm_timepoints=confirm_timepoints,
             one_time=False,
+            watch_only=watch_only,
         )
         self.add_power_rule(rule)
         logger.info(
@@ -2988,6 +2981,10 @@ class TimelapseOrchestrator:
         for eid, e in self._embryo_states.items():
             embryos[eid] = {
                 "role": getattr(e, "role", DEFAULT_ROLE),
+                # A copy for whoever reads the checkpoint; embryo.yaml is
+                # where the profile is restored from.
+                "profile": dict(getattr(e, "profile", None) or {}),
+                "answers": {k: dict(v) for k, v in (getattr(e, "answers", None) or {}).items()},
                 "cadence_phase": getattr(e, "cadence_phase", "normal"),
                 "interval_seconds": e.interval_seconds,
                 "next_due_at": _iso(getattr(e, "next_due_at", None)),
@@ -3016,10 +3013,13 @@ class TimelapseOrchestrator:
                 "name": r.name,
                 "trigger_detector": r.trigger_detector,
                 "trigger_stage": r.trigger_stage,
+                "trigger_question": r.trigger_question,
+                "trigger_answer": r.trigger_answer,
                 "new_interval_seconds": r.new_interval_seconds,
                 "applies_to": list(r.applies_to) if r.applies_to else None,
                 "confirm_timepoints": r.confirm_timepoints,
                 "one_time": r.one_time,
+                "watch_only": r.watch_only,
             }
 
         def _ser_power_rule(r):
@@ -3029,6 +3029,9 @@ class TimelapseOrchestrator:
                 "trigger_detector": r.trigger_detector,
                 "trigger_intensity_levels": list(r.trigger_intensity_levels or []),
                 "trigger_stage": r.trigger_stage,
+                "trigger_question": r.trigger_question,
+                "trigger_answer": r.trigger_answer,
+                "watch_only": r.watch_only,
                 "step_pct": r.step_pct,
                 "floor_pct": r.floor_pct,
                 "ceiling_pct": r.ceiling_pct,
@@ -3136,6 +3139,9 @@ class TimelapseOrchestrator:
                     name=r["name"],
                     trigger_detector=r.get("trigger_detector"),
                     trigger_stage=r.get("trigger_stage"),
+                    trigger_question=r.get("trigger_question"),
+                    trigger_answer=r.get("trigger_answer"),
+                    watch_only=bool(r.get("watch_only", False)),
                     new_interval_seconds=float(r.get("new_interval_seconds", 30.0)),
                     applies_to=r.get("applies_to"),
                     confirm_timepoints=int(r.get("confirm_timepoints", 0)),
@@ -3152,6 +3158,9 @@ class TimelapseOrchestrator:
                     trigger_detector=r.get("trigger_detector"),
                     trigger_intensity_levels=r.get("trigger_intensity_levels") or None,
                     trigger_stage=r.get("trigger_stage"),
+                    trigger_question=r.get("trigger_question"),
+                    trigger_answer=r.get("trigger_answer"),
+                    watch_only=bool(r.get("watch_only", False)),
                     step_pct=float(r.get("step_pct", 1.0)),
                     floor_pct=float(r.get("floor_pct", 2.0)),
                     ceiling_pct=float(r.get("ceiling_pct", 6.0)),
@@ -3267,6 +3276,8 @@ class TimelapseOrchestrator:
                 embryo.next_due_at = _parse_dt(ed.get("next_due_at"))
             if "hatching_status" in ed:
                 embryo.hatching_status = dict(ed.get("hatching_status") or {})
+            if isinstance(ed.get("answers"), dict):
+                embryo.answers = {k: dict(v) for k, v in ed["answers"].items()}
             if "stop_condition" in ed:
                 sc = _deser_stop_condition(ed.get("stop_condition"))
                 if sc is not None:
@@ -3517,15 +3528,29 @@ class TimelapseOrchestrator:
         stage: str | None = None,
         intensity_level: str | None = None,
         structure_quality: str | None = None,
+        question: str | None = None,
+        custom: bool = False,
     ):
         """
         Evaluate all adaptive rules (interval + power) against a fresh
-        detection event and apply matching ones.
+        reading and apply matching ones.
+
+        ``question`` is the standing question the reading answers and
+        ``stage`` its answer (a stage, for the stage question). A rule that
+        names a ``trigger_question`` judges that question's readings only; one
+        that names none judges the built-in questions' and never a custom
+        one's (``custom``). A reading a rule does not judge leaves its run of
+        consecutive matches alone, so an embryo with several questions can
+        still satisfy ``confirm_timepoints``.
+
+        A ``watch_only`` rule goes through all of it, and where it would act
+        it changes nothing: its TRIGGER_FIRED carries ``watch_only`` and
+        ``would_have`` (which the timeline keeps), and no power step is emitted.
 
         Despite the legacy name, this method now drives **both**
         ``IntervalRule`` and ``PowerRule`` evaluation — Phase 5 reactive
         control. ``intensity_level`` and ``structure_quality`` are passed
-        from ``_run_detector`` (Phase 2) so power rules can fire on
+        from a detector's reading (Phase 2) so power rules can fire on
         ``SATURATING`` etc.; ``stage`` keeps the existing perception-driven
         cadence triggers working.
         """
@@ -3545,6 +3570,8 @@ class TimelapseOrchestrator:
         consec = self._power_rule_consecutive[embryo_id]
 
         for prule in self._power_rules:
+            if not prule.hears(question, custom):
+                continue
             matches = prule.matches(
                 embryo_id=embryo_id,
                 detector_name=detector_name,
@@ -3577,7 +3604,7 @@ class TimelapseOrchestrator:
                     applied.add(prule.name)
                 continue
 
-            if prule.wavelength == 488:
+            if prule.wavelength == 488 and not prule.watch_only:
                 estate.laser_power_488_pct = new_pct
                 estate.param_provenance["laser_power_488_pct"] = {
                     "by": f"rule:{prule.name}",
@@ -3588,18 +3615,24 @@ class TimelapseOrchestrator:
                 # power the moment it is set, not at the next redraw.
                 self.experiment.notify_embryos_changed()
             # (Future wavelengths: extend EmbryoState similarly.)
-            self._emit_event(
-                EventType.POWER_RAMP_STEP,
-                {
-                    "embryo_id": embryo_id,
-                    "rule": prule.name,
-                    "wavelength": prule.wavelength,
-                    "old_pct": current,
-                    "new_pct": new_pct,
-                    "direction": prule.direction,
-                    "intensity_level": intensity_level,
-                },
-            )
+            # A watch-only rule steps nothing, so it emits no power step: the
+            # listeners of that event draw it as one that happened.
+            would_have = None
+            if prule.watch_only:
+                would_have = f"stepped {prule.wavelength} nm from {current:g}% to {new_pct:g}%"
+            else:
+                self._emit_event(
+                    EventType.POWER_RAMP_STEP,
+                    {
+                        "embryo_id": embryo_id,
+                        "rule": prule.name,
+                        "wavelength": prule.wavelength,
+                        "old_pct": current,
+                        "new_pct": new_pct,
+                        "direction": prule.direction,
+                        "intensity_level": intensity_level,
+                    },
+                )
             # Discrete trigger-fired event so the strategy view can show
             # rule firings without inferring them from the power-step event.
             self._emit_event(
@@ -3610,6 +3643,10 @@ class TimelapseOrchestrator:
                     "rule_kind": "power",
                     "trigger_detector": prule.trigger_detector,
                     "trigger_stage": prule.trigger_stage,
+                    "trigger_question": prule.trigger_question,
+                    "trigger_answer": prule.trigger_answer,
+                    "watch_only": prule.watch_only,
+                    "would_have": would_have,
                     "trigger_intensity_level": intensity_level,
                     "applied": {
                         "wavelength": prule.wavelength,
@@ -3620,7 +3657,8 @@ class TimelapseOrchestrator:
                 },
             )
             logger.info(
-                "Applied PowerRule '%s' on %s: %dnm %.2f%% -> %.2f%% (direction=%s, intensity=%s)",
+                "%s PowerRule '%s' on %s: %dnm %.2f%% -> %.2f%% (direction=%s, intensity=%s)",
+                "Watch-only, nothing changed:" if prule.watch_only else "Applied",
                 prule.name,
                 embryo_id,
                 prule.wavelength,
@@ -3646,6 +3684,8 @@ class TimelapseOrchestrator:
             if rule.one_time and rule.name in applied:
                 iconsec[rule.name] = 0
                 continue
+            if not rule.hears(question, custom):
+                continue
 
             matches = rule.matches(
                 embryo_id=embryo_id,
@@ -3668,11 +3708,17 @@ class TimelapseOrchestrator:
                 continue
 
             old_interval = target.interval_seconds
-            self.transition_cadence(
-                target,
-                new_interval_seconds=rule.new_interval_seconds,
-                reason=f"rule:{rule.name}",
-            )
+            would_have = None
+            if rule.watch_only:
+                would_have = (
+                    f"changed the interval from {old_interval} s to {rule.new_interval_seconds} s"
+                )
+            else:
+                self.transition_cadence(
+                    target,
+                    new_interval_seconds=rule.new_interval_seconds,
+                    reason=f"rule:{rule.name}",
+                )
             self._emit_event(
                 EventType.TRIGGER_FIRED,
                 {
@@ -3681,6 +3727,10 @@ class TimelapseOrchestrator:
                     "rule_kind": "interval",
                     "trigger_detector": rule.trigger_detector,
                     "trigger_stage": rule.trigger_stage,
+                    "trigger_question": rule.trigger_question,
+                    "trigger_answer": rule.trigger_answer,
+                    "watch_only": rule.watch_only,
+                    "would_have": would_have,
                     "trigger_intensity_level": None,
                     "applied": {
                         "old_interval_s": old_interval,
@@ -3691,7 +3741,8 @@ class TimelapseOrchestrator:
                 },
             )
             logger.info(
-                "Applied interval rule '%s' on %s: %ss -> %ss (confirm=%d)",
+                "%s interval rule '%s' on %s: %ss -> %ss (confirm=%d)",
+                "Watch-only, nothing changed:" if rule.watch_only else "Applied",
                 rule.name,
                 embryo_id,
                 old_interval,
@@ -3713,6 +3764,8 @@ class TimelapseOrchestrator:
             if embryo_id in self._burst_applied:
                 bconsec[brule.name] = 0
                 continue
+            if custom:
+                continue  # a burst rule reads a detector's findings
 
             matches = brule.matches(
                 embryo_id=embryo_id,
@@ -3820,72 +3873,240 @@ class TimelapseOrchestrator:
             logger.warning(f"Unexpected volume dimensions: {volume.ndim}")
             return None, None
 
-    async def _run_detector(
+    async def _run_perception(
         self,
         embryo_id: str,
         timepoint: int,
         volume,
         embryo_state: EmbryoState,
-        detector_name: str,
         volume_uids: dict | None = None,
     ):
-        """Run a role-declared Detector (Phase 2) and persist + emit results.
+        """Answer the embryo's standing questions about this volume.
 
-        This is the path for ``role=test`` (DopaminergicSignalDetector) and
-        any other role that declares a non-"perception" detector. The
-        existing PerceptionProxy could route through here too, but for
-        backward compatibility we keep the original Perceiver code path
-        live for ``role=calibration``.
+        The one perception step: for each standing question in the embryo's
+        profile (its role's preset, then its own changes) that is due at this
+        timepoint, get a reading, record it, emit it, and run the rules on it.
+        The profile is read here, per volume, so a question added or dropped
+        mid-run takes effect on the next volume.
         """
-        from gently_perception.detectors import get_detector
-
-        detector = get_detector(
-            detector_name,
-            claude_client=self.claude_client,
-            perceiver=self.perceiver,
-            fast_model=settings.models.fast,
-            perceiver_model=settings.models.perception,
-            classifier_model=settings.models.main,
-        )
-        if detector is None:
-            logger.warning(
-                "Unknown detector '%s' for embryo %s — skipping detection",
-                detector_name,
-                embryo_id,
+        for index, question in enumerate(profile_of(embryo_state).questions):
+            if not question.due(timepoint):
+                continue
+            # The embryo's first question owns t{NNNN}.json; others name theirs.
+            record = await self._answer(
+                question, embryo_state, timepoint, volume, "" if index == 0 else question.name
             )
+            if record is not None:
+                self._take_reading(embryo_state, question, record, volume_uids)
+
+    async def _answer(
+        self,
+        question: Question,
+        embryo_state: EmbryoState,
+        timepoint: int,
+        volume,
+        trace_as: str = "",
+    ) -> dict | None:
+        """One standing question about one volume, answered: the reading
+        (``gently.harness.questions.reading``), or None when there is nothing
+        to say (an empty field between rechecks, no model to ask).
+
+        This is the only place that knows how a question gets its answer.
+        Everything after it (`_take_reading`) works from the reading alone, so
+        a different way of answering replaces the inside of this and the three
+        answerers below it, and nothing else. An answerer that raises gives a
+        reading with ``status: failed`` and no answer.
+        """
+        if question.name == "stage":
+            answerer = self._answer_stage
+        elif question.detector:
+            answerer = self._answer_with_detector
+        else:
+            answerer = self._answer_custom
+        try:
+            return await answerer(question, embryo_state, timepoint, volume, trace_as)
+        except Exception as e:
+            logger.error(f"Perception ({question.name}) failed for {embryo_state.id}: {e}")
+            return reading(
+                question.name,
+                asked=question.asked,
+                answer=None,
+                timepoint=timepoint,
+                by="run",
+                reasoning=str(e),
+                status="failed",
+            )
+
+    def _take_reading(
+        self,
+        embryo_state: EmbryoState,
+        question: Question,
+        record: dict,
+        volume_uids: dict | None = None,
+    ) -> None:
+        """What happens to every reading, whatever was asked and however it
+        was answered: it is recorded, it becomes the embryo's latest answer,
+        it is emitted, and the rules are run on it.
+
+        Storage has one rule. The stage question's readings are the rows of
+        predictions.jsonl (written by its answerer, with the trace); every
+        other reading goes to investigations.jsonl.
+
+        A failed reading is recorded and goes no further: it is nobody's
+        latest answer, it is not emitted, and no rule sees it.
+        """
+        embryo_id, timepoint, answer = embryo_state.id, record["timepoint"], record["answer"]
+        details, trace = record.get("details") or {}, record.get("trace") or {}
+        is_stage = question.name == "stage"
+
+        if not is_stage and self._store and self._session_id:
+            try:
+                kept = {k: v for k, v in record.items() if k != "stable_for"}
+                self._store.append_investigation(self._session_id, embryo_id, kept)
+            except Exception as e:
+                logger.warning(f"Failed to store reading: {e}")
+        if record.get("status", "ok") != "ok":
             return
 
-        # Build context. Calibration params (Phase 6) get plumbed here once
-        # captured at session start — for now pass None.
-        context = {
-            "embryo_id": embryo_id,
+        # How many readings in a row gave this answer. The stage classifier
+        # keeps its own count; otherwise it is counted here.
+        held = embryo_state.answers.get(question.name) or {}
+        stable_for = record.get("stable_for") or (
+            int(held.get("stable_for") or 0) + 1 if held.get("answer") == answer else 1
+        )
+        embryo_state.answers[question.name] = {
+            "answer": answer,
             "timepoint": timepoint,
-            "claude": self.claude_client,
-            "perceiver": self.perceiver,
-            "calibration": getattr(self, "_calibration_data", None),
+            "stable_for": stable_for,
         }
 
-        try:
-            result = await detector.run(volume, context)
-        except Exception as e:
-            logger.error("Detector %s failed for %s: %s", detector_name, embryo_id, e)
-            return
+        event_data: dict[str, Any] = {
+            "embryo_id": embryo_id,
+            "timepoint": timepoint,
+            "detector_name": "perception" if is_stage else "ask_perception",
+            "reasoning": record.get("reasoning"),
+            "question": question.name,
+            "answer": answer,
+            "by": record["by"],
+            "stable_for": stable_for,
+            "custom": question.custom,
+        }
+        also: list[tuple[EventType, dict]] = []
+        rules: dict[str, Any] = {}
+        hatched = None
+        if is_stage:
+            event_data["stage"] = answer
+            for key in ("stability", "temporal_analysis"):
+                if key in details:
+                    event_data[key] = details[key]
+            hatched = ("hatching", answer) if answer in ("hatching", "hatched") else None
+            self._count_empty_fields(embryo_state, answer, timepoint)
+        elif question.detector:
+            detector_name = trace.get("detector") or question.detector
+            has_hatched = bool(details.get("has_hatched"))
+            findings = {
+                "intensity_level": details.get("intensity_level"),
+                "structure_quality": details.get("structure_quality"),
+            }
+            event_data.update(
+                detector_name=detector_name,
+                # Kept so the live tiles, which read this field, do not go
+                # blank for a reporter embryo. It is the answer, not a stage.
+                stage=answer,
+                findings=details,
+                description=trace.get("description"),
+                has_hatched=has_hatched,
+                error=trace.get("error"),
+                **findings,
+            )
+            # Dedicated Phase 10 event for the per-detector findings stream.
+            also.append(
+                (
+                    EventType.CLAUDE_DETECTOR_RESULT,
+                    {
+                        "embryo_id": embryo_id,
+                        "timepoint": timepoint,
+                        "detector_name": detector_name,
+                        "findings": details,
+                        "reasoning": record.get("reasoning"),
+                        "description": trace.get("description"),
+                    },
+                )
+            )
+            hatched = (detector_name, "hatched") if has_hatched else None
+            # The rules get the findings as well as the answer, so they can
+            # match either.
+            rules = {"detector_name": detector_name, **findings}
+            self._mirror_findings(
+                embryo_state, detector_name, timepoint, details, record.get("reasoning")
+            )
+        if hatched:
+            also.append(
+                (
+                    EventType.HATCHING_DETECTED,
+                    {
+                        "embryo_id": embryo_id,
+                        "timepoint": timepoint,
+                        "detector_name": hatched[0],
+                        "stage": hatched[1],
+                    },
+                )
+            )
 
-        # Capture commonly-needed findings up top so we don't repeat lookups.
-        findings = result.findings or {}
-        intensity_level = findings.get("intensity_level")
-        structure_quality = findings.get("structure_quality")
-        has_hatched = bool(findings.get("has_hatched"))
+        if volume_uids:
+            event_data["volume_uid"] = volume_uids.get("volume_uid")
+            event_data["projection_uid"] = volume_uids.get("projection_uid")
+        self._emit_event(EventType.DETECTOR_EVALUATED, event_data)
+        for event_type, data in also:
+            self._emit_event(event_type, data)
 
-        # Mirror onto EmbryoState for the agent's prompt + rule machinery.
+        self._check_interval_rules(
+            embryo_id=embryo_id,
+            stage=answer,
+            question=question.name,
+            custom=question.custom,
+            **rules,
+        )
+
+    def _count_empty_fields(self, embryo_state: EmbryoState, stage: str, timepoint: int) -> None:
+        """The stage question's empty fields, counted against the embryo's
+        patience (``no_object_consecutive_terminal``). Only the stage question
+        counts. A reporter that has not switched on is not an empty field: on
+        2026-10-21 three nuclear-marker embryos were dropped after five rounds
+        of "no puncta". A detector says an embryo is gone with has_hatched."""
+        embryo_id = embryo_state.id
+        if stage == "no_object":
+            embryo_state.consecutive_no_object += 1
+            if embryo_state.no_object_since_timepoint is None:
+                embryo_state.no_object_since_timepoint = timepoint
+                logger.info(f"Embryo {embryo_id} marked as no_object at t={timepoint}")
+        else:
+            if embryo_state.no_object_since_timepoint is not None:
+                logger.info(
+                    f"Embryo {embryo_id} object found at t={timepoint}, resuming perception"
+                )
+                embryo_state.no_object_since_timepoint = None
+            embryo_state.consecutive_no_object = 0
+
+    def _mirror_findings(
+        self,
+        embryo_state: EmbryoState,
+        detector_name: str,
+        timepoint: int,
+        findings: dict,
+        reasoning: str | None,
+    ) -> None:
+        """A detector's findings, mirrored onto EmbryoState for the agent's
+        prompt and the hatching stop conditions."""
         try:
+            has_hatched = bool(findings.get("has_hatched"))
             embryo_state.cv_analyses.setdefault(detector_name, []).append(
                 {
                     "timepoint": timepoint,
-                    "intensity_level": intensity_level,
-                    "structure_quality": structure_quality,
+                    "intensity_level": findings.get("intensity_level"),
+                    "structure_quality": findings.get("structure_quality"),
                     "has_hatched": has_hatched,
-                    "reasoning": result.reasoning,
+                    "reasoning": reasoning,
                 }
             )
             # Keep a rolling cap so cv_analyses doesn't grow unbounded.
@@ -3904,6 +4125,98 @@ class TimelapseOrchestrator:
         except Exception:
             pass
 
+    async def _answer_custom(
+        self,
+        question: Question,
+        embryo_state: EmbryoState,
+        timepoint: int,
+        volume,
+        trace_as: str,
+    ) -> dict | None:
+        """A question in someone's own words, put to perception's investigator
+        with the last few volumes: a model call, whose cost is in the reading's
+        trace."""
+        embryo_id = embryo_state.id
+        if self.claude_client is None or not (self._store and self._session_id):
+            logger.debug("No model or session: '%s' not asked of %s", question.name, embryo_id)
+            return None
+        from gently_perception.investigator import OPEN_SYSTEM
+        from gently_perception.investigator import Question as Asked
+
+        from gently.app.tools.perception_tools import _investigator, investigate, reading_of
+
+        result, _ = await investigate(
+            _investigator(self),
+            self._store,
+            self._session_id,
+            embryo_id,
+            Asked(
+                name=question.name,
+                system=OPEN_SYSTEM,
+                ask=question.asked or "",
+                choices=question.choices or None,
+            ),
+            timepoint,
+            live=self.perceiver,
+            volume=volume,
+        )
+        logger.info(
+            "[%s] T%d: %s=%s ($%s)",
+            embryo_id,
+            timepoint,
+            question.name,
+            result.answer,
+            result.trace.get("cost_usd"),
+        )
+        return reading_of(
+            result, timepoint, question=question.name, asked=question.asked or "", by="run"
+        )
+
+    async def _answer_with_detector(
+        self,
+        question: Question,
+        embryo_state: EmbryoState,
+        timepoint: int,
+        volume,
+        trace_as: str,
+    ) -> dict | None:
+        """A built-in question answered by a gently_perception detector (the
+        reporter question, by DopaminergicSignalDetector)."""
+        from gently_perception.detectors import get_detector
+
+        embryo_id = embryo_state.id
+        detector_name = question.detector
+        assert detector_name is not None and question.answer_of is not None
+        detector = get_detector(
+            detector_name,
+            claude_client=self.claude_client,
+            perceiver=self.perceiver,
+            fast_model=settings.models.fast,
+            perceiver_model=settings.models.perception,
+            classifier_model=settings.models.main,
+        )
+        if detector is None:
+            logger.warning(
+                "Unknown detector '%s' for embryo %s — skipping detection",
+                detector_name,
+                embryo_id,
+            )
+            return None
+
+        # Build context. Calibration params (Phase 6) get plumbed here once
+        # captured at session start — for now pass None.
+        context = {
+            "embryo_id": embryo_id,
+            "timepoint": timepoint,
+            "claude": self.claude_client,
+            "perceiver": self.perceiver,
+            "calibration": getattr(self, "_calibration_data", None),
+        }
+        result = await detector.run(volume, context)
+
+        findings = dict(result.findings or {})
+        findings["has_hatched"] = bool(findings.get("has_hatched"))
+
         # Persist trace JSON
         trace_data = {
             "session_id": self._session_id,
@@ -3911,7 +4224,7 @@ class TimelapseOrchestrator:
             "timepoint": timepoint,
             "timestamp": result.timestamp.isoformat(),
             "detector": detector_name,
-            "findings": findings,
+            "findings": result.findings or {},
             "reasoning": result.reasoning,
             "raw_response": result.raw_response,
             "elapsed_ms": result.elapsed_ms,
@@ -3919,149 +4232,65 @@ class TimelapseOrchestrator:
         }
         if self._trace_dir:
             try:
-                self._write_trace_file(embryo_id, timepoint, trace_data)
+                self._write_trace_file(embryo_id, timepoint, trace_data, trace_as)
             except Exception as e:
                 logger.warning(f"Failed to write trace file: {e}")
-
-        # Persist into predictions.jsonl. predicted_stage is required by
-        # the FileStore schema; for the dopaminergic detector we synthesize
-        # a pseudo-stage so downstream consumers see something meaningful.
-        # Only MEDIUM/STRONG → "lit_up" (the speedup trigger). WEAK is
-        # informational only ("weak_signal"). UNCERTAIN means the
-        # classifier refused to commit — emit "uncertain" so no rule fires.
-        pseudo_stage = reporter_pseudo_stage(intensity_level, has_hatched)
-        # The role's patience (``no_object_consecutive_terminal``) counts the
-        # perception path's empty fields. A reporter that has not switched on
-        # is not an empty field: on 2026-10-21 three nuclear-marker embryos
-        # were dropped after five rounds of "no puncta". This path leaves the
-        # counter alone; the detector says an embryo is gone with has_hatched.
-
-        if self._store and self._perception_run_id and self._session_id:
+        if self._store and self._session_id:
             try:
-                self._store.store_prediction(
-                    run_id=self._perception_run_id,
-                    session_id=self._session_id,
-                    embryo_id=embryo_id,
-                    timepoint=timepoint,
-                    predicted_stage=pseudo_stage,
-                    reasoning=result.reasoning,
-                    trace_data=trace_data,
-                )
+                self._store.put_trace(self._session_id, embryo_id, timepoint, trace_data, trace_as)
             except Exception as e:
-                logger.warning(f"Failed to store prediction: {e}")
+                logger.warning(f"Failed to store trace: {e}")
 
-        # Emit the detector-evaluated event so UI / rule machinery can
-        # react. We surface findings alongside a "stage" so existing
-        # listeners (e.g. _check_interval_rules using trigger_stage) keep
-        # working without modification.
-        #
         # For the two-stage dopaminergic detector, ``result.raw_response``
-        # is a dict containing the perceiver's prose. Surface that prose
-        # as ``description`` on the event so the reasoning panel can show
-        # it alongside the classifier's one-line reasoning. Older
-        # single-call detectors emit ``raw_response`` as a string —
-        # ignore it then.
+        # is a dict containing the perceiver's prose. It travels as
+        # ``description`` so the reasoning panel can show it alongside the
+        # classifier's one-line reasoning. Older single-call detectors give
+        # ``raw_response`` as a string — ignored then.
         description = None
         if isinstance(result.raw_response, dict):
             description = result.raw_response.get("description")
-        event_data = {
-            "embryo_id": embryo_id,
-            "timepoint": timepoint,
-            "detector_name": detector_name,
-            "stage": pseudo_stage,
-            "findings": findings,
-            "reasoning": result.reasoning,
-            "description": description,
-            "intensity_level": intensity_level,
-            "structure_quality": structure_quality,
-            "has_hatched": has_hatched,
-            "error": result.error,
-        }
-        if volume_uids:
-            event_data["volume_uid"] = volume_uids.get("volume_uid")
-            event_data["projection_uid"] = volume_uids.get("projection_uid")
-        self._emit_event(EventType.DETECTOR_EVALUATED, event_data)
-        # Dedicated Phase 10 event for the per-detector findings stream.
-        self._emit_event(
-            EventType.CLAUDE_DETECTOR_RESULT,
-            {
-                "embryo_id": embryo_id,
-                "timepoint": timepoint,
-                "detector_name": detector_name,
-                "findings": findings,
-                "reasoning": result.reasoning,
-                "description": description,
-            },
-        )
-
-        if has_hatched:
-            self._emit_event(
-                EventType.HATCHING_DETECTED,
-                {
-                    "embryo_id": embryo_id,
-                    "timepoint": timepoint,
-                    "detector_name": detector_name,
-                    "stage": "hatched",
-                },
-            )
-
-        # Drive Phase 5 reactive rules — pass both the pseudo-stage and
-        # the detailed findings so rules can match either.
-        self._check_interval_rules(
-            embryo_id=embryo_id,
-            detector_name=detector_name,
-            stage=pseudo_stage,
-            intensity_level=intensity_level,
-            structure_quality=structure_quality,
-        )
 
         logger.info(
             "[%s] T%d: detector=%s intensity=%s structure=%s hatched=%s",
             embryo_id,
             timepoint,
             detector_name,
-            intensity_level,
-            structure_quality,
-            has_hatched,
+            findings.get("intensity_level"),
+            findings.get("structure_quality"),
+            findings["has_hatched"],
+        )
+        # The answer the findings amount to. It is the reading's answer in
+        # investigations.jsonl, never a row of predictions.jsonl: a signal is
+        # not a stage.
+        return reading(
+            question.name,
+            answer=question.answer_of(findings),
+            timepoint=timepoint,
+            by="run",
+            reasoning=result.reasoning or "",
+            # The detector's own statement, kept for audit and read by nothing.
+            stated_confidence=getattr(result, "confidence", None),
+            details=findings,
+            trace={
+                "detector": detector_name,
+                "elapsed_ms": result.elapsed_ms,
+                "error": result.error,
+                "description": description,
+            },
         )
 
-    async def _run_perception(
+    async def _answer_stage(
         self,
-        embryo_id: str,
+        question: Question,
+        embryo_state: EmbryoState,
         timepoint: int,
         volume,
-        embryo_state: EmbryoState,
-        volume_uids: dict | None = None,
-    ):
-        """Run the per-role detector on the acquired volume and emit results.
-
-        Routes by ``embryo.role`` via the detector registry:
-        - calibration → PerceptionProxy (existing nuclear-marker classifier)
-        - test       → DopaminergicSignalDetector (Claude vision)
-        - unassigned → treated like test (safer default)
-
-        Roles can declare ``detector_name=None`` to opt out of any detector.
-        """
-        # Role-routed detection — Phase 2 wiring. If the role declares a
-        # detector other than the standard "perception", branch into the
-        # ad-hoc detector path; otherwise fall through to the original
-        # Perceiver-based flow below.
-        from gently.harness.roles import REGISTRY as ROLE_REGISTRY
-
-        role_def = ROLE_REGISTRY.get(getattr(embryo_state, "role", DEFAULT_ROLE))
-        detector_name = role_def.detector_name if role_def else None
-
-        if detector_name and detector_name != "perception":
-            await self._run_detector(
-                embryo_id=embryo_id,
-                timepoint=timepoint,
-                volume=volume,
-                embryo_state=embryo_state,
-                detector_name=detector_name,
-                volume_uids=volume_uids,
-            )
-            return
-
+        trace_as: str,
+    ) -> dict | None:
+        """The stage question, answered by the stage classifier
+        (``self.perceiver``). The empty-field skip and the periodic recheck
+        are this question's alone."""
+        embryo_id = embryo_state.id
         # Skip perception for no_object embryos (except periodic rechecks)
         if embryo_state.no_object_since_timepoint is not None:
             timepoints_since = timepoint - embryo_state.no_object_since_timepoint
@@ -4077,6 +4306,8 @@ class TimelapseOrchestrator:
                         "timepoint": timepoint,
                         "detector_name": "perception",
                         "stage": "no_object",
+                        "question": "stage",
+                        "by": "run",
                         "reasoning": (
                             f"Skipped (empty field). Rechecking in"
                             f" {next_recheck - timepoint} timepoints."
@@ -4084,115 +4315,84 @@ class TimelapseOrchestrator:
                         "skipped": True,
                     },
                 )
-                return
+                return None
             else:
                 logger.info(f"Rechecking no_object embryo {embryo_id} at t={timepoint}")
 
-        try:
-            # Volume → projection → base64
-            view_a, image_b64 = self._volume_to_b64(volume)
-            if view_a is None:
-                return
+        # Volume → projection → base64
+        view_a, image_b64 = self._volume_to_b64(volume)
+        if view_a is None:
+            return None
 
-            # Run perception via gently_perception.Perceiver
-            result = await self.perceiver(
-                embryo_id=embryo_id,
-                timepoint=timepoint,
-                image_b64=image_b64,
-                timestamp=datetime.now(),
-                # The stage reading in use is made from the image. A perceiver
-                # that measures (gently_perception.AgenticPerceiver) needs this.
-                volume=volume,
-            )
+        # Run perception via gently_perception.Perceiver
+        result = await self.perceiver(
+            embryo_id=embryo_id,
+            timepoint=timepoint,
+            image_b64=image_b64,
+            timestamp=datetime.now(),
+            # The stage reading in use is made from the image. A perceiver
+            # that measures (gently_perception.AgenticPerceiver) needs this.
+            volume=volume,
+        )
 
-            # Track no_object state
-            if result.stage == "no_object":
-                embryo_state.consecutive_no_object += 1
-                if embryo_state.no_object_since_timepoint is None:
-                    embryo_state.no_object_since_timepoint = timepoint
-                    logger.info(f"Embryo {embryo_id} marked as no_object at t={timepoint}")
-            else:
-                if embryo_state.no_object_since_timepoint is not None:
-                    logger.info(
-                        f"Embryo {embryo_id} object found at t={timepoint}, resuming perception"
-                    )
-                    embryo_state.no_object_since_timepoint = None
-                embryo_state.consecutive_no_object = 0
+        # Get session for temporal context
+        session = self.perceiver.get_session(embryo_id)
 
-            # Get session for temporal context
-            session = self.perceiver.get_session(embryo_id)
+        # Serialize result once, reuse for trace file and store
+        result_data = self._serialize_result(embryo_id, timepoint, result, session)
 
-            # Serialize result once, reuse for trace file, store, and events
-            result_data = self._serialize_result(embryo_id, timepoint, result, session)
+        # Persist trace to JSON file
+        if self._trace_dir:
+            try:
+                self._write_trace_file(embryo_id, timepoint, result_data, trace_as)
+            except Exception as e:
+                logger.warning(f"Failed to write trace file: {e}")
 
-            # Persist trace to JSON file
-            if self._trace_dir:
-                try:
-                    self._write_trace_file(embryo_id, timepoint, result_data)
-                except Exception as e:
-                    logger.warning(f"Failed to write trace file: {e}")
-
-            # Persist prediction to FileStore
-            if self._store and self._perception_run_id and self._session_id:
-                try:
-                    self._store.store_prediction(
-                        run_id=self._perception_run_id,
-                        session_id=self._session_id,
-                        embryo_id=embryo_id,
-                        timepoint=timepoint,
-                        predicted_stage=result.stage,
-                        reasoning=result.reasoning,
-                        trace_data=result_data,
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to store prediction: {e}")
-
-            # Build and emit perception event
-            event_data = {
-                "embryo_id": embryo_id,
-                "timepoint": timepoint,
-                "detector_name": "perception",
-                "stage": result.stage,
-                "reasoning": result.reasoning,
-            }
-            if volume_uids:
-                event_data["volume_uid"] = volume_uids.get("volume_uid")
-                event_data["projection_uid"] = volume_uids.get("projection_uid")
-            if session:
-                event_data["stability"] = session.stability
-                summary = session.summary()
-                if summary.get("temporal"):
-                    from dataclasses import asdict
-
-                    event_data["temporal_analysis"] = asdict(summary["temporal"])
-
-            self._emit_event(EventType.DETECTOR_EVALUATED, event_data)
-
-            if result.stage in ("hatching", "hatched"):
-                self._emit_event(
-                    EventType.HATCHING_DETECTED,
-                    {
-                        "embryo_id": embryo_id,
-                        "timepoint": timepoint,
-                        "detector_name": "hatching",
-                        "stage": result.stage,
-                    },
+        # Persist prediction to FileStore: predictions.jsonl is the stage
+        # question's, and only its.
+        if self._store and self._perception_run_id and self._session_id:
+            try:
+                self._store.store_prediction(
+                    run_id=self._perception_run_id,
+                    session_id=self._session_id,
+                    embryo_id=embryo_id,
+                    timepoint=timepoint,
+                    predicted_stage=result.stage,
+                    reasoning=result.reasoning,
+                    trace_data=result_data,
                 )
+            except Exception as e:
+                logger.warning(f"Failed to store prediction: {e}")
 
-            # Check interval rules based on stage
-            self._check_interval_rules(embryo_id=embryo_id, stage=result.stage)
+        details: dict[str, Any] = {}
+        if session:
+            details["stability"] = session.stability
+            summary = session.summary()
+            if summary.get("temporal"):
+                from dataclasses import asdict
 
-            logger.info(
-                f"[{embryo_id}] T{timepoint}: stage={result.stage}, "
-                f"stability={session.stability if session else '?'}"
-            )
+                details["temporal_analysis"] = asdict(summary["temporal"])
 
-        except Exception as e:
-            logger.error(f"Perception failed for {embryo_id}: {e}")
+        logger.info(
+            f"[{embryo_id}] T{timepoint}: stage={result.stage}, "
+            f"stability={session.stability if session else '?'}"
+        )
+        return reading(
+            "stage",
+            answer=result.stage,
+            timepoint=timepoint,
+            by="run",
+            reasoning=result.reasoning or "",
+            details=details,
+            # The classifier's own count of readings in a row at this stage.
+            stable_for=session.stability if session else None,
+        )
 
-    def _write_trace_file(self, embryo_id: str, timepoint: int, trace_data: dict) -> Path:
+    def _write_trace_file(
+        self, embryo_id: str, timepoint: int, trace_data: dict, question: str = ""
+    ) -> Path:
         """Write perception trace to JSON file."""
-        filename = f"{embryo_id}_T{timepoint:04d}.json"
+        filename = f"{embryo_id}_T{timepoint:04d}{'_' + question if question else ''}.json"
         assert self._trace_dir is not None
         file_path = self._trace_dir / filename
         with open(file_path, "w", encoding="utf-8") as f:
