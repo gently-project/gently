@@ -196,8 +196,8 @@ class TestThePane:
             "renderPlan(",
             "embryo-thumb",
             "renderBfStrip(",
-            "stageBar(",
-            "stageRuns(",
+            "Readings.strips(",
+            "Readings.asked(",
             "tool_result",
         )
         for needle in needles:
@@ -394,7 +394,7 @@ class TestThePaneAgain:
             "suggestName(",
             "saveName(",
             "wireScrub(",
-            "stageBar(",
+            "Readings.strips(",
             "dose(",
             "renderRemoved(",
             "session-search",

@@ -560,6 +560,11 @@
                       <h3 class="op-panel-name">Embryos <em class="op-num" id="op-erail-count">0</em></h3>
                       <div class="op-erail-list" id="op-erail-list"></div>
                     </div>
+                    {# What the selected embryos are read for, as they are set
+                       up: every question perception has, a checkbox each
+                       (panels/read-for.js). The same panel is under
+                       Acquisition's table. #}
+                    <div class="op-panel op-rail-box op-acq-readfor" id="op-erail-readfor" data-surface="scope"></div>
                     {# The fields of view the brightfield overview is taken
                        from: a list like the embryos', because it is the same
                        kind of thing for the other channel — the places a run
@@ -1097,6 +1102,11 @@
                           <span>#</span><span>t</span><span>next</span><span>ends</span><span></span></div>
                         <div class="op-runspine op-acq-table" id="op-runspine" data-when="watch"></div>
                       </div>
+                      {# What each volume of the selected embryos is read for: their
+                         own list, over their role's preset. In both states: a
+                         question added during a run is answered from the next
+                         volume (panels/read-for.js). #}
+                      <div class="op-panel op-acq-readfor" id="op-readfor"></div>
                       {# The same fields list as Scope's rail: the other set of
                          places this run goes back to. The plan's "from" reads it. #}
                       <div class="op-panel op-acq-fields" data-when="design">
@@ -1854,6 +1864,7 @@
     <script src="/static/js/reveal.js"></script>
     <script src="/static/js/lightbox.js"></script>
     <script src="/static/js/stage-colors.js"></script>
+    <script src="/static/js/readings.js"></script>
     <script src="/static/js/timepoint-player.js"></script>
     <script src="/static/js/viewer.js"></script>
     <script src="/static/js/calibration-archive.js"></script>
@@ -1868,6 +1879,7 @@
     <script src="/static/js/panels/imageview.js"></script>
     <script src="/static/js/panels/camera.js"></script>
     <script src="/static/js/panels/roster.js"></script>
+    <script src="/static/js/panels/read-for.js"></script>
     <script src="/static/js/panels/marking.js"></script>
     <script src="/static/js/panels/calprogress.js"></script>
     <script src="/static/js/panels/numrow.js"></script>

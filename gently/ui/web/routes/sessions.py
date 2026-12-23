@@ -963,6 +963,101 @@ def create_router(server) -> APIRouter:
         data = await asyncio.to_thread(session_sequence, store, session_id)
         return {"session_id": session_id, **data}
 
+    @router.get("/api/sessions/{session_id}/embryos/{embryo_id}/readings")
+    async def get_embryo_readings(session_id: str, embryo_id: str, question: str | None = None):
+        """What perception answered about one embryo.
+
+        With no `question`: the embryo's part of the session payload, for the
+        embryo's panel: `{embryo_id, stage, questions, investigations,
+        stage_ontology}`, each standing question with `{timepoint, answer}`
+        per reading.
+
+        With `question`: that standing question's readings in full, oldest
+        first, as `{readings: [...]}`: reasoning, evidence, details, looks
+        and trace. Fetched when a reading is opened. A reading that failed,
+        was refused or was skipped is among them, with its status and no
+        answer. No statement of the model's own confidence is sent.
+        """
+        store = _file_store()
+        if store is None:
+            raise HTTPException(status_code=503, detail="Store not available")
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        def gather():
+            if question is not None:
+                return _readings_in_full(store, session_id, embryo_id, question)
+            embryos, _frames = _what_to_look_at(store, session_id)
+            _add_dose(embryos, _checkpoint(store, session_id))
+            return next((e for e in embryos if e["embryo_id"] == embryo_id), None)
+
+        got = await asyncio.to_thread(gather)
+        if got is None:
+            raise HTTPException(status_code=404, detail="Embryo not found")
+        if question is not None:
+            return {"embryo_id": embryo_id, "question": question, "readings": got}
+        keep = ("embryo_id", "stage", "questions", "investigations")
+        return {**{k: got[k] for k in keep}, "stage_ontology": _stage_ontology()}
+
+    def _readings_in_full(store, sid: str, eid: str, name: str) -> list[dict] | None:
+        """One standing question's readings as they were recorded. The stage's
+        are the rows of predictions.jsonl, each with the trace its volume's
+        trace file kept; every other question's are the run's lines of
+        investigations.jsonl. (A session from before readings kept a
+        detector's answers as rows too: they go with the question they
+        answered, as on the session's card.)"""
+        from gently.harness import questions
+
+        embryo = next((e for e in store.list_embryos(sid) or [] if e.get("embryo_id") == eid), None)
+        if embryo is None:
+            return None
+        hidden = ("confidence", "stated_confidence")
+        out = [
+            {k: v for k, v in r.items() if k not in hidden}
+            for r in store.get_investigations(sid, eid)
+            if r.get("by") == "run" and r.get("question") == name
+        ]
+        preds = store.get_predictions(sid, eid) or []
+        home = questions.legacy_question(
+            (p.get("predicted_stage") for p in preds), embryo.get("role")
+        )
+        if home == name:
+            traces = store._trace_dir(sid, eid)
+            for p in preds:
+                tp = p.get("timepoint")
+                kept: dict = {}
+                for path in (traces / f"t{tp:04d}_{name}.json", traces / f"t{tp:04d}.json"):
+                    try:
+                        doc = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    # The embryo's first question owns the unnamed file.
+                    if isinstance(doc, dict) and "predicted_stage" in doc:
+                        if isinstance(doc.get("trace"), dict):
+                            kept = doc["trace"]
+                        break
+                if not kept and p.get("execution_time_ms") is not None:
+                    kept = {"latency_s": float(p["execution_time_ms"]) / 1000}
+                details = {k: p[k] for k in ("observed_features", "is_transitional") if p.get(k)}
+                out.append(
+                    {
+                        "question": name,
+                        "status": "ok",
+                        "asked": None,
+                        "answer": p.get("predicted_stage"),
+                        "reasoning": p.get("reasoning") or "",
+                        "evidence": [],
+                        "details": details,
+                        "looks": [],
+                        "trace": kept,
+                        "timepoint": tp,
+                        "asked_at": p.get("created_at"),
+                        "by": "run",
+                    }
+                )
+        out.sort(key=lambda r: r.get("timepoint") or 0)
+        return out
+
     def _what_to_look_at(
         store, sid: str, snapshot: dict | None = None
     ) -> tuple[list[dict], list[dict]]:
@@ -985,6 +1080,17 @@ def create_router(server) -> APIRouter:
             except Exception:
                 preds = []
             last = preds[-1] if preds else None
+            try:
+                asked = store.get_investigations(sid, eid)
+            except Exception:
+                asked = []
+            # A model's statement of its own confidence is kept on disk for
+            # audit and is not sent to the page.
+            once = [
+                {k: v for k, v in r.items() if k not in ("confidence", "stated_confidence")}
+                for r in asked
+                if r.get("by") != "run"
+            ]
             st = states.get(eid) or {}
             pos = e.get("position_coarse") or (
                 {"x": e.get("position_x"), "y": e.get("position_y")}
@@ -1017,6 +1123,12 @@ def create_router(server) -> APIRouter:
                         }
                         for p in preds
                     ],
+                    # What the run asks of every volume of this embryo, and
+                    # what it answered.
+                    "questions": _standing_questions(e, preds, asked),
+                    # What perception was asked about this embryo once, as
+                    # recorded: the page draws the record, whatever the question.
+                    "investigations": once,
                 }
             )
         from gently.app.brightfield import overview_frames
@@ -1025,6 +1137,58 @@ def create_router(server) -> APIRouter:
             {**f, "url": f"/api/sessions/{sid}/snapshot/{f['stem']}.png"}
             for f in overview_frames(store, sid)
         ]
+
+    def _standing_questions(embryo: dict, preds: list, asked: list[dict]) -> list[dict]:
+        """Each standing question the embryo has, or has answers to, with its
+        readings oldest first. The stage question's are the rows of
+        predictions.jsonl; every other question's are the run's readings in
+        investigations.jsonl. A session from before readings kept a detector's
+        answers in predictions.jsonl as pretend stages: they are read back
+        as the detector's question."""
+        from gently.harness import questions
+        from gently.harness.roles import profile_of
+
+        standing = {q.name: q for q in profile_of(embryo).questions}
+        readings: dict[str, list[dict]] = {name: [] for name in standing}
+        words: dict[str, str] = {}
+        home = questions.legacy_question(
+            (p.get("predicted_stage") for p in preds), embryo.get("role")
+        )
+        for p in preds:
+            readings.setdefault(home, []).append(
+                {"timepoint": p.get("timepoint"), "answer": p.get("predicted_stage")}
+            )
+        for r in asked:
+            if r.get("by") != "run" or r.get("status", "ok") != "ok":
+                continue
+            readings.setdefault(r["question"], []).append(
+                {"timepoint": r.get("timepoint"), "answer": r.get("answer")}
+            )
+            if r.get("asked"):
+                words[r["question"]] = r["asked"]
+        out = []
+        for name, got in readings.items():
+            q = (
+                standing.get(name)
+                or (questions.REGISTRY.get(name) if name not in words else None)
+                or questions.Question(name=name, label=words.get(name, name), asked=words.get(name))
+            )
+            got.sort(key=lambda g: g["timepoint"] or 0)
+            out.append(
+                {
+                    **{k: v for k, v in q.public().items() if k != "description"},
+                    "standing": True,
+                    # False for a question the embryo answered once and no longer carries.
+                    "active": name in standing,
+                    # "budget" when the run's budget for custom questions is
+                    # spent and this one is not being asked (set by _add_dose,
+                    # which reads the checkpoint).
+                    "paused": None,
+                    "stable_for": questions.stable_for(g["answer"] for g in got),
+                    "readings": got,
+                }
+            )
+        return out
 
     def _add_dose(embryos: list[dict], state: dict) -> None:
         """Each embryo's light dose so far against its budget, from the
@@ -1037,14 +1201,24 @@ def create_router(server) -> APIRouter:
             budget = None
             if base:
                 try:
-                    from gently.harness.roles import get_role
+                    from gently.harness.roles import profile_of
 
-                    budget = float(base) * float(
-                        get_role(e.get("role") or "test").photodose_budget_multiplier
+                    budget = (
+                        float(base)
+                        * profile_of(
+                            {"role": e.get("role") or "test", "profile": row.get("profile")}
+                        ).photodose_budget_multiplier
                     )
                 except Exception:
                     budget = float(base)
             e["dose_budget_ms"] = budget
+            from gently.harness import questions as _questions
+
+            if (state.get("question_budget") or {}).get("spent"):
+                for q in e.get("questions") or []:
+                    known = _questions.REGISTRY.get(q.get("name") or "")
+                    if (q.get("custom") or (known and known.metered)) and q.get("active"):
+                        q["paused"] = "budget"
 
     def _removed(store, sid: str) -> list[dict]:
         """The embryos set aside, with why: what you ask before resuming."""

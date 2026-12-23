@@ -147,6 +147,19 @@ class SessionManager:
                     calibration=cal,
                 )
 
+        # The role and the embryo's own profile live in embryo.yaml, which is
+        # written when they change; the snapshot above restores neither.
+        from gently.harness.roles import is_valid_role
+
+        for e in store_embryos:
+            embryo = experiment.embryos.get(e["embryo_id"])
+            if embryo is None:
+                continue
+            if is_valid_role(e.get("role") or ""):
+                embryo.role = e["role"]
+            if isinstance(e.get("profile"), dict):
+                embryo.profile = dict(e["profile"])
+
         self.store.touch_session(session_id)
 
         logger.info(f"Resumed session: {session_id}")

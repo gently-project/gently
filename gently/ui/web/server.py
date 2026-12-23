@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 
 from gently.core.service import Service
+from gently.harness import questions
 from gently.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -459,6 +460,56 @@ class VisualizationServer(Service):
                     preds = self.gently_store.get_predictions(session_id, eid) or []
                 except Exception:
                     preds = []
+                # A session from before readings kept a detector's answers
+                # here as pretend stages: each row is filed under the question
+                # it answered.
+                home = questions.legacy_question(
+                    (p.get("predicted_stage") for p in preds),
+                    emb.get("role") if isinstance(emb, dict) else getattr(emb, "role", None),
+                )
+                preds = [{**p, "question": home} for p in preds]
+                # The run's other readings are in investigations.jsonl. A
+                # detector's (the reporter's) has a row in the reasoning list
+                # with its frame, as a stage has; a custom question's is the
+                # tile's line only.
+                try:
+                    readings = [
+                        r
+                        for r in self.gently_store.get_investigations(session_id, eid)
+                        if r.get("by") == "run" and r.get("status", "ok") == "ok"
+                    ]
+                except Exception:
+                    logger.debug("run readings not replayed for %s", eid, exc_info=True)
+                    readings = []
+                preds += [
+                    {
+                        "timepoint": r.get("timepoint"),
+                        "predicted_stage": r.get("answer"),
+                        "reasoning": r.get("reasoning"),
+                        "detector_name": (r.get("trace") or {}).get("detector"),
+                        "question": r.get("question"),
+                    }
+                    for r in readings
+                    if (r.get("trace") or {}).get("detector")
+                ]
+                preds.sort(key=lambda p: p.get("timepoint") or 0)
+                # The latest answer to each question, as the run would hold it.
+                said: dict[str, list[dict]] = {}
+                custom = [r for r in readings if not (r.get("trace") or {}).get("detector")]
+                for r in sorted(
+                    [{**p, "answer": p.get("predicted_stage")} for p in preds] + custom,
+                    key=lambda r: r.get("timepoint") or 0,
+                ):
+                    if r.get("timepoint") is not None and r.get("question"):
+                        said.setdefault(r["question"], []).append(r)
+                tracker.embryos[eid]["answers"] = {
+                    name: {
+                        "answer": got[-1]["answer"],
+                        "timepoint": got[-1]["timepoint"],
+                        "stable_for": questions.stable_for(g["answer"] for g in got),
+                    }
+                    for name, got in said.items()
+                }
                 if not preds:
                     continue
                 items, puids, last_stage = [], {}, None
@@ -469,7 +520,8 @@ class VisualizationServer(Service):
                     uid = f"volume_{eid}_t{tp:04d}"
                     puids[tp] = uid
                     stage = p.get("predicted_stage")
-                    last_stage = stage or last_stage
+                    if p["question"] == "stage":
+                        last_stage = stage or last_stage
                     items.append(
                         {
                             "timepoint": tp,
@@ -479,7 +531,8 @@ class VisualizationServer(Service):
                             "confidence": p.get("confidence"),
                             "projection_uid": uid,
                             "image_uid": uid,
-                            "detector_name": "perception",
+                            "detector_name": p.get("detector_name") or "perception",
+                            "question": p["question"],
                         }
                     )
                 tracker.detection_reasoning[eid] = items

@@ -2186,6 +2186,9 @@ a.tab-link.active {
     font-weight: 500;
 }
 
+/* A rule that only watched: dashed, as wherever a watch-only rule shows. */
+.event-type-badge.is-watch { background: none; border: 1px dashed var(--border-strong, var(--border)); color: var(--text-muted); }
+.event-would-have { font-style: italic; color: var(--text); }
 .event-type-badge.cv { background: rgba(34, 211, 238, 0.2); color: var(--accent-cyan); }
 .event-type-badge.perception { background: rgba(192, 132, 252, 0.2); color: var(--accent-purple); }
 .event-type-badge.analysis { background: rgba(244, 114, 182, 0.2); color: var(--accent-pink); }
@@ -4602,7 +4605,7 @@ kbd {
 .embryo-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .tile-empty { font-size: 0.8rem; color: var(--text-muted); padding: 6px 2px; line-height: 1.4; }
 .embryo-tile {
-    display: grid; grid-template-columns: 64px minmax(0, 1fr); grid-template-areas: "thumb head" "thumb stage" "thumb live" "bar bar";
+    display: grid; grid-template-columns: 64px minmax(0, 1fr); grid-template-areas: "thumb head" "thumb stage" "thumb live" "bar bar" "answers answers";
     gap: 3px 8px; align-content: start; text-align: left; width: 100%;
     font: inherit; color: var(--text); background: var(--bg-hover);
     border: 1px solid var(--border); border-radius: 10px; padding: 8px; cursor: pointer;
@@ -4642,6 +4645,10 @@ kbd {
 .tile-stage { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; display: inline-block; }
 .tile-live { font-size: 0.74rem; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The embryo's other standing questions: `label: answer ×N`, a line each. */
+.tile-answers { grid-area: answers; display: grid; gap: 1px; min-width: 0; font-size: 0.74rem; }
+.tile-answer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-answer.is-paused { color: var(--text-muted); font-style: italic; }
 .tile-live .tile-countdown { color: var(--text); font-family: 'JetBrains Mono', ui-monospace, monospace; }
 .view-default.is-overview-only .embryo-list, .view-default.is-overview-only .reasoning-panel { display: none; }
 

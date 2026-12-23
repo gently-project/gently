@@ -34,27 +34,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gently.app.filing import file_session_under  # noqa: E402
 from gently.core.file_store import FileStore  # noqa: E402
+from gently.harness import questions  # noqa: E402
 from gently.harness.memory.file_store import FileContextStore  # noqa: E402
 from gently.harness.memory.notebook import Author, Note, NoteKind, NoteStatus  # noqa: E402
+from gently.organisms.celegans.stages import STAGES as _STAGES  # noqa: E402
 from gently.settings import settings  # noqa: E402
 
-# A real C. elegans staging sequence, so the UI shows plausible transitions
-# rather than lorem ipsum.
-STAGES = [
-    "1-cell",
-    "2-cell",
-    "4-cell",
-    "8-cell",
-    "26-cell",
-    "gastrula",
-    "lima-bean",
-    "comma",
-    "1.5-fold",
-    "2-fold",
-    "3-fold",
-    "hatching",
-]
-ROLES = ["test", "test", "test", "calibration"]
+# The stage classifier's own words, in order, so the strips take the stage
+# ramp and link to WormBase as an acquired session's do.
+STAGES = [s for s in _STAGES if s != "hatched"]
+# What each embryo is read for, so every shape of card has one to show: the
+# stage alone, a reporter and no stage, the stage and a question in words.
+ROLES = ["lineaging", "test", "lineaging", "calibration"]
+SIGNAL = ["no_signal", "no_signal", "weak_signal", "lit_up", "lit_up", "lit_up_saturating"]
+ASKED = "Has the embryo moved inside the eggshell since the last timepoint?"
+ASKED_EVERY = 2
+WATCHED = {"name": questions.slug(ASKED), "asked": ASKED, "choices": ["yes", "no", "unclear"]}
 
 
 def synthetic_volume(
@@ -118,7 +113,10 @@ def seed(store: FileStore, *, n_embryos: int, n_timepoints: int, seed_val: int) 
             },
             role=ROLES[i % len(ROLES)],
             strain="N2",
+            # The third embryo carries a question of its own beside its role's.
+            profile=({"questions": [{**WATCHED, "every": ASKED_EVERY}]} if i == 2 else None),
         )
+        reporter = ROLES[i % len(ROLES)] == "test"
 
         # each embryo starts at a different point in development
         start = rng.integers(0, 4)
@@ -143,24 +141,79 @@ def seed(store: FileStore, *, n_embryos: int, n_timepoints: int, seed_val: int) 
                 volume_data=vol,
             )
 
-            idx = min(int(start) + t // 2, len(STAGES) - 1)
-            transitional = t % 5 == 4
-            store.store_prediction(
-                run_id=run_id,
-                session_id=sid,
-                embryo_id=eid,
-                timepoint=t,
-                predicted_stage=STAGES[idx],
-                confidence=float(np.clip(rng.normal(0.84, 0.09), 0.4, 0.99)),
-                reasoning=(
-                    f"{'Transitioning: ' if transitional else ''}"
-                    f"nuclei count and furrow geometry consistent with {STAGES[idx]}."
-                ),
-                is_transitional=transitional,
-                execution_time_ms=float(rng.uniform(600, 2200)),
-                observed_features={
-                    "cells": int(min(2 + t, 40)),
-                    "symmetry": round(float(rng.uniform(0.6, 0.98)), 2),
+            # Written the way the run writes them: a stage is a prediction,
+            # every other standing answer a reading in investigations.jsonl.
+            if reporter:
+                level = SIGNAL[min(t * len(SIGNAL) // n_timepoints, len(SIGNAL) - 1)]
+                store.append_investigation(
+                    sid,
+                    eid,
+                    questions.reading(
+                        "reporter_signal",
+                        answer=level,
+                        timepoint=t,
+                        by="run",
+                        reasoning=f"Signal in the head neurons reads as {level.replace('_', ' ')}.",
+                        trace={"detector": "dopaminergic_signal"},
+                    ),
+                )
+            else:
+                idx = min(int(start) + t // 2, len(STAGES) - 1)
+                transitional = t % 5 == 4
+                store.store_prediction(
+                    run_id=run_id,
+                    session_id=sid,
+                    embryo_id=eid,
+                    timepoint=t,
+                    predicted_stage=STAGES[idx],
+                    confidence=float(np.clip(rng.normal(0.84, 0.09), 0.4, 0.99)),
+                    reasoning=(
+                        f"{'Transitioning: ' if transitional else ''}"
+                        f"nuclei count and furrow geometry consistent with {STAGES[idx]}."
+                    ),
+                    is_transitional=transitional,
+                    execution_time_ms=float(rng.uniform(600, 2200)),
+                    observed_features={
+                        "cells": int(min(2 + t, 40)),
+                        "symmetry": round(float(rng.uniform(0.6, 0.98)), 2),
+                    },
+                )
+            if i == 2 and t % ASKED_EVERY == 0:
+                store.append_investigation(
+                    sid,
+                    eid,
+                    questions.reading(
+                        questions.slug(ASKED),
+                        asked=ASKED,
+                        answer="yes" if t >= n_timepoints * 2 // 3 else "no",
+                        timepoint=t,
+                        by="run",
+                        reasoning="Compared with the previous volume.",
+                        trace={"model": "seeded", "cost_usd": 0.0, "latency_s": 0.0},
+                    ),
+                )
+        if i == 0:
+            # One question put to perception, as ask_perception records it.
+            store.append_investigation(
+                sid,
+                eid,
+                {
+                    "asked_at": datetime.now().isoformat(timespec="seconds"),
+                    "timepoint": n_timepoints - 1,
+                    "asked": "is the embryo cut off in z?",
+                    "answer": "No: the signal falls to background before either end of the stack.",
+                    "reasoning": "The z-profile is a single peak well inside the stack.",
+                    "evidence": ["z-profile peaks mid-stack", "end slices sit at background"],
+                    "details": {},
+                    "looks": [
+                        {
+                            "tool": "z_profile",
+                            "input": {"timepoint": n_timepoints - 1},
+                            "why": "where along z is the signal?",
+                            "saw": "one peak, mid-stack; both ends at background",
+                        }
+                    ],
+                    "trace": {"model": "seeded", "cost_usd": 0.0, "latency_s": 0.0, "looks": 1},
                 },
             )
         print(f"  {eid}: {n_timepoints} timepoints, role={ROLES[i % len(ROLES)]}")

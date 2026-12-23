@@ -224,6 +224,13 @@ const ReviewApp = {
         ClientEventBus.on('TAB_CHANGED', tab => {
             if (tab === 'sessions' && this._stale) { this._stale = false; this.loadSessions().catch(() => {}); }
         });
+        // A question the agent or the operator put to perception once has been
+        // answered: the open session's cards are read again. (A run's own
+        // readings arrive a volume at a time and are read when it is opened.)
+        ClientEventBus.on('DETECTOR_EVALUATED', d => {
+            const s = this.currentSession;
+            if (d && d.by && d.by !== 'run' && s && this.showing() && (!d.session_id || d.session_id === s.session_id)) this.loadSession(s.session_id);
+        });
         // A line written elsewhere on the open session shows up in its stream.
         ClientEventBus.on('CONTEXT_UPDATED', d => {
             if ((!d || !d.kind || d.kind === 'note') && this.currentSession && this.showing()) this.mountStream(this.currentSession.session_id, true);
@@ -582,11 +589,6 @@ const ReviewApp = {
             case 'all_test_hatched': return 'when every test embryo has hatched';
             default: return stop.spec || (kind ? String(kind) : '');
         }
-    },
-
-    stageText(stage) {
-        if (!stage) return '';
-        return String(stage).replace(/_/g, ' ').replace(/^1 5 fold$/, '1.5-fold').replace(/(\d) fold$/, '$1-fold');
     },
 
     // ---- the list -----------------------------------------------------------
@@ -1486,11 +1488,15 @@ const ReviewApp = {
     scrubAll(t) {
         this._scrubT = t;
         document.querySelectorAll('.embryo-thumb[data-embryo]').forEach(el => { if (el._showAt) el._showAt(t); });
+        Readings.mark(document.getElementById('session-tab-content'), this.currentSession && this.currentSession.embryos, t);
         const at = document.getElementById('session-scrub-at'), input = document.getElementById('session-scrub-in');
         if (at && input) at.textContent = `t ${t == null ? input.max : t} of ${input.max}`;
     },
 
     wireScrub() {
+        // A strip's readings are read in full when its list is opened.
+        const tab = document.getElementById('session-tab-content');
+        if (tab && this.currentSession) Readings.wire(tab, this.currentSession.session_id);
         const bar = document.getElementById('session-scrub'), input = document.getElementById('session-scrub-in');
         const most = Math.max(0, ...((this.currentSession && this.currentSession.embryos) || [])
             .map(e => Math.max(0, ...(e.projection_timepoints || [0]))));
@@ -1558,34 +1564,22 @@ const ReviewApp = {
         });
     },
 
-    // A stage's WormBase life-stage id, from the session payload's stage_ontology.
-    stageTerm(stage) {
-        const map = (this.currentSession && this.currentSession.stage_ontology) || {};
-        return map[stage] || map[String(stage).replace(/-/g, '')] || null;
+    // Put the page's scrubber at a timepoint (a one-off question's, say).
+    scrubTo(t) {
+        const input = document.getElementById('session-scrub-in');
+        if (!input) return;
+        input.value = String(Math.max(Number(input.min), Math.min(Number(input.max), Number(t))));
+        input.oninput();
     },
 
-    // Consecutive calls of one stage, as one segment: a strip of 300 calls is a few spans.
-    stageRuns(preds) {
-        const runs = [];
-        preds.forEach(p => {
-            const r = runs[runs.length - 1];
-            if (r && r.stage === p.stage) { r.n++; r.last = p; } else runs.push({ stage: p.stage, n: 1, first: p, last: p });
-        });
-        return runs;
-    },
-
-    stageBar(e) {
-        const preds = e.predictions || [];
-        if (!preds.length || typeof stageColor !== 'function') return '';
-        const last = preds[preds.length - 1];
-        const term = this.stageTerm(last.stage);
-        const tip = p => `t${p.timepoint} · ${this.stageText(p.stage)}${this.stageTerm(p.stage) ? ` · ${this.stageTerm(p.stage)}` : ''}`;
-        return `
-            <div class="stage-bar" title="Stage call per timepoint">
-                ${this.stageRuns(preds).map(r => `<span style="background:${stageColor(r.stage)};flex-grow:${r.n}" title="${this.escapeHtml(r.n === 1 ? tip(r.first) : `t${r.first.timepoint}–t${r.last.timepoint} · ${this.stageText(r.stage)}`)}"></span>`).join('')}
-            </div>
-            <div class="stage-bar-key"><span>t${preds[0].timepoint} ${this.escapeHtml(this.stageText(preds[0].stage))}</span><span>${this.escapeHtml(this.stageText(last.stage))} t${last.timepoint}</span></div>
-            ${term ? `<div class="stage-ontology">${this.escapeHtml(this.stageText(last.stage))} · <a href="https://wormbase.org/species/all/life_stage/${encodeURIComponent(term)}" target="_blank" rel="noopener" title="WormBase life stage">${this.escapeHtml(term)}</a></div>` : ''}`;
+    // What perception was asked about this embryo once, drawn as every
+    // reading is (readings.js). With a scrubber on the page, a question's
+    // timepoint is a way to its moment.
+    investigations(e) {
+        const asked = e.investigations || [];
+        if (!asked.length) return '';
+        const scrubs = (e.projection_timepoints || []).length > 1;
+        return `<div class="asked">${Readings.asked(asked, scrubs ? 'ReviewApp.scrubTo' : null)}</div>`;
     },
 
     dose(e) {
@@ -1783,8 +1777,6 @@ const ReviewApp = {
                 ${embryos.map(e => {
                     const name = e.nickname || e.embryo_id;
                     const sub = e.nickname ? e.embryo_id : '';
-                    const stage = this.stageText(e.stage);
-                    const conf = e.stage_confidence != null ? ` ${Math.round(e.stage_confidence * 100)}%` : '';
                     return `
                     <div class="embryo-card">
                         ${e.thumbnail
@@ -1796,10 +1788,10 @@ const ReviewApp = {
                             ${e.is_complete ? '<span class="status-badge complete">Complete</span>' : ''}
                         </div>
                         <div class="embryo-details">
-                            ${stage ? `<div class="embryo-stage">${this.escapeHtml(stage)}${conf ? `<span class="embryo-conf">${conf.trim()}</span>` : ''}</div>` : '<div class="embryo-stage is-none">no stage call yet</div>'}
                             <div class="embryo-meta">${e.timepoints || 0} timepoint${(e.timepoints || 0) === 1 ? '' : 's'}${e.strain ? ` · ${this.escapeHtml(e.strain)}` : ''}${e.position && e.position.x != null ? ` · <span class="embryo-pos" title="Stage position">${Number(e.position.x).toFixed(0)}, ${Number(e.position.y).toFixed(0)}</span>` : ''}</div>
                         </div>
-                        ${this.stageBar(e)}
+                        ${Readings.strips(e, this.currentSession.stage_ontology)}
+                        ${this.investigations(e)}
                         ${this.dose(e)}
                     </div>`;
                 }).join('')}

@@ -4126,6 +4126,8 @@ const OperateManager = (function () {
                 `<button class="op-nbtn op-runrow-halt" type="button" data-run-halt="${escapeHtml(id)}" ` +
                     `title="Stop this embryo; the rest carry on" aria-label="Stop embryo ${escapeHtml(label)}">Stop</button>`) +
             `<span class="op-runrow-params" title="${escapeHtml(paramsTitle(r))}">${escapeHtml(more)}</span>` +
+            // What it is read for, as its row of the roster says it.
+            (emb && typeof RosterPanel !== 'undefined' ? RosterPanel.reads(emb) : '') +
             '</div>';
     }
 
@@ -4513,6 +4515,12 @@ const OperateManager = (function () {
                     out: emb => !inRun(emb),
                 });
             }
+        }
+        // Under each list embryos are selected from: where they are found
+        // (Scope's rail) and where the run is laid out (Acquisition's table).
+        if (typeof ReadForPanel !== 'undefined') {
+            ReadForPanel.mount('op-erail-readfor');
+            ReadForPanel.mount('op-readfor');
         }
         mountFieldsPanels();
         mountLightPanel();

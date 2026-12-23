@@ -210,6 +210,12 @@ EVENT_MAPPING = {
         "icon": "<>",
         "severity": "info",
     },
+    EventType.QUESTION_BUDGET_SPENT: {
+        "event_type": "timelapse",
+        "event_subtype": "question_budget_spent",
+        "icon": "$",
+        "severity": "warning",
+    },
     EventType.BURST_QUEUED: {
         "event_type": "timelapse",
         "event_subtype": "burst_queued",

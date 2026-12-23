@@ -166,6 +166,14 @@ function showEventImage(uid) {
     }
 }
 
+// Perception's own statement of how sure it is is shown nowhere, the log
+// included: not in a row's line, not in its JSON.
+function shownData(event) {
+    if (!event.data || !PERCEPTION_EVENT_TYPES.includes(event.event_type)) return event.data;
+    const { confidence, stated_confidence, ...rest } = event.data;
+    return rest;
+}
+
 function formatEventData(data) {
     if (!data || Object.keys(data).length === 0) return '-';
 
@@ -305,11 +313,18 @@ function addEventToTable(event, prepend = true) {
                    alt="Event image">`
             : '';
 
+        // A rule that only watches changed nothing: its row says what it
+        // would have done, and is not badged as a rule that fired.
+        const watched = event.event_type === 'TRIGGER_FIRED' && event.data && event.data.watch_only;
+        const said = () => (watched
+            ? `<span class="event-would-have">would have ${escapeHtml(String(event.data.would_have || 'acted'))} · watch only, nothing changed</span> `
+            : '') + formatEventData(shownData(event));
+
         tr.innerHTML = `
             <td class="col-time">${formatEventTime(event.timestamp)}</td>
-            <td class="col-type">${imageIndicator}<span class="event-type-badge ${badgeClass}">${event.event_type}</span></td>
+            <td class="col-type">${imageIndicator}<span class="event-type-badge ${badgeClass}${watched ? ' is-watch' : ''}">${watched ? 'WOULD_HAVE_FIRED' : event.event_type}</span></td>
             <td class="col-source"><span class="event-source">${event.source || '-'}</span></td>
-            <td class="col-data">${thumbnailHtml}<div class="event-data">${formatEventData(event.data)}</div></td>
+            <td class="col-data">${thumbnailHtml}<div class="event-data">${said()}</div></td>
         `;
 
         // Click to expand data
@@ -317,9 +332,9 @@ function addEventToTable(event, prepend = true) {
             const dataDiv = tr.querySelector('.event-data');
             dataDiv.classList.toggle('expanded');
             if (dataDiv.classList.contains('expanded')) {
-                dataDiv.innerHTML = `<pre>${JSON.stringify(event.data, null, 2)}</pre>`;
+                dataDiv.innerHTML = `<pre>${JSON.stringify(shownData(event), null, 2)}</pre>`;
             } else {
-                dataDiv.innerHTML = formatEventData(event.data);
+                dataDiv.innerHTML = said();
             }
         });
     }
@@ -546,7 +561,7 @@ function renderTimelineView() {
             el.classList.add('selected');
             const badge = getEventBadgeClass(evt.event_type);
             const dataHtml = evt.data && Object.keys(evt.data).length > 0
-                ? `<pre>${JSON.stringify(evt.data, null, 2)}</pre>`
+                ? `<pre>${JSON.stringify(shownData(evt), null, 2)}</pre>`
                 : '<span style="color:var(--text-muted)">No data</span>';
 
             detail.innerHTML = `

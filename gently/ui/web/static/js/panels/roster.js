@@ -141,6 +141,24 @@ const RosterPanel = (() => {
         return Number.isFinite(slope) && slope !== 0 ? slope : null;
     }
 
+    /**
+     * What the embryo is read for, short: "stage, reporter signal +1".
+     *
+     * A role used to be the only thing a row said about what perception does
+     * with an embryo, and the role is a preset: what is actually asked of its
+     * volumes is its own list (panels/read-for.js changes it).
+     */
+    function reads(emb) {
+        const qs = (emb.questions || []).slice().sort((a, b) => (a.custom ? 1 : 0) - (b.custom ? 1 : 0));
+        const text = qs.length
+            ? qs.slice(0, 2).map(q => String(q.label || q.name).toLowerCase()).join(', ') + (qs.length > 2 ? ` +${qs.length - 2}` : '')
+            : 'read for nothing';
+        const title = qs.length
+            ? `Read for: ${qs.map(q => q.asked || q.label || q.name).join('; ')}`
+            : 'No question is asked of its volumes';
+        return `<span class="rp-reads" title="${esc(title)}">${esc(text)}</span>`;
+    }
+
     function labelOf(emb) {
         const m = emb && emb.id && String(emb.id).match(/(\d+)/);
         return m ? m[1] : '?';
@@ -300,6 +318,7 @@ const RosterPanel = (() => {
                   <span class="rp-main">
                     <span class="rp-label">Embryo ${esc(labelOf(emb))}${fitBadge(emb, opts)}${mark(emb, selected, inSet, opts)}</span>
                     <span class="rp-xy">${xy ? `${xy.x.toFixed(0)}, ${xy.y.toFixed(0)}` : '—'}</span>
+                    ${reads(emb)}
                   </span>
                   <span class="rp-acts">${buttons}</span>
                 </div>`;
@@ -352,6 +371,7 @@ const RosterPanel = (() => {
                     data-verb="toggleRole" data-id="${esc(emb.id)}">${isRef ? 'ref' : 'subj'}</button>
                   ${fitCell(emb)}
                   <span class="rp-cell" data-cell>${opts.cell ? opts.cell(emb) : ''}</span>
+                  ${reads(emb)}
                 </div>`;
     }
 
@@ -411,7 +431,7 @@ const RosterPanel = (() => {
         };
     }
 
-    return { mount, unmount, render, ACTIONS };
+    return { mount, unmount, render, reads, ACTIONS };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = RosterPanel;

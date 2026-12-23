@@ -137,6 +137,19 @@ class EmbryoState:
     # anything about is staged by the nuclear perception pipeline, not read
     # by a reporter detector it may not carry.
     role: str = "lineaging"
+    # This embryo's own changes to its role's preset: ``questions`` (standing
+    # questions added, as entries), ``dropped`` (preset questions taken off),
+    # ``photodose_budget_multiplier``, ``no_object_consecutive_terminal``.
+    # Read through gently.harness.roles.profile_of, never directly; changed
+    # through gently.harness.questions.set_standing. Kept in embryo.yaml.
+    profile: dict[str, Any] = field(default_factory=dict)
+    # The latest answer to each standing question:
+    # {question: {answer, timepoint, stable_for}}. stable_for counts the
+    # readings in a row that gave that answer.
+    answers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # "budget" while the run's budget for custom questions is spent and this
+    # embryo's are not being asked. Set by the orchestrator.
+    questions_paused: str | None = None
     # Free-form biological sample descriptor (orthogonal to role). Examples:
     # "pan-nuclear GFP", "H2B-mCherry", "wild-type". None = unspecified.
     strain: str | None = None
@@ -774,6 +787,18 @@ class EmbryoState:
         role_tag = (self.role or "unassigned").upper()
         status_parts.append(f"{name} ({self.id}) [role={role_tag}]")
 
+        # What perception is asked of each of its volumes, and the last answer.
+        from gently.harness.roles import profile_of
+
+        watched = []
+        for q in profile_of(self).questions:
+            held = self.answers.get(q.name)
+            cadence = f" every {q.every}" if q.every > 1 else ""
+            last = f"={held['answer']} x{held.get('stable_for', 1)}" if held else ""
+            paused = " (paused: budget spent)" if q.metered and self.questions_paused else ""
+            watched.append(f"{q.name}{cadence}{last}{paused}")
+        status_parts.append("watching " + (", ".join(watched) if watched else "nothing"))
+
         # Cadence phase (async timelapse)
         phase = getattr(self, "cadence_phase", "normal")
         if phase and phase != "normal":
@@ -878,12 +903,20 @@ class EmbryoState:
 
     def to_dict(self) -> dict:
         """Serialize for API responses"""
+        from gently.harness.roles import profile_of
+
         return {
             "id": self.id,
             "uid": self.uid,
             "nickname": self.nickname,
             "user_label": self.user_label,
             "role": self.role,
+            "profile": dict(self.profile),
+            "questions": [
+                {**q.public(), "paused": self.questions_paused if q.metered else None}
+                for q in profile_of(self).questions
+            ],
+            "answers": {k: dict(v) for k, v in self.answers.items()},
             "stage_position": self.stage_position,
             "position_coarse": self.position_coarse,
             "position_fine": self.position_fine,

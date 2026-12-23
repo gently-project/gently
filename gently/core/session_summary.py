@@ -40,7 +40,12 @@ NOTABLE = {
         )
     ),
     "TRIGGER_FIRED": lambda d: (
-        f"Rule {d.get('rule') or d.get('name') or '?'} fired"
+        f"Rule {d.get('rule_name') or d.get('rule') or d.get('name') or '?'} "
+        + (
+            f"would have {d.get('would_have') or 'fired'} (watch only, nothing changed)"
+            if d.get("watch_only")
+            else "fired"
+        )
         + (f" on {d['embryo_id']}" if d.get("embryo_id") else "")
     ),
     "BURST_START": lambda d: (

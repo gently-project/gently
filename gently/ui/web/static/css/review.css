@@ -436,9 +436,6 @@ td.slog-proj { overflow: visible; position: relative; }
 }
 
 /* The stage is the fact; the rest is one quiet line under it. */
-.embryo-stage { font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: -0.005em; }
-.embryo-stage.is-none { font-weight: 500; color: var(--text-muted); font-style: italic; }
-.embryo-conf { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 6px; }
 .embryo-meta { font-size: 12px; color: var(--text-muted); }
 .embryo-pos { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .embryo-role { margin-left: auto; }
@@ -630,7 +627,68 @@ td.slog-proj { overflow: visible; position: relative; }
 .stage-bar-key { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .embryo-thumb.is-scrubbing img, .embryo-thumb.is-scrubbing .u16-c { cursor: ew-resize; }
 
+/* What the run read an embryo for: a strip per standing question (review.js,
+   questionStrips). The stage keeps its ramp (stage-colors.js); every other
+   question takes these six, in the order of its answers. They are the one
+   palette for an answer that is not a stage, each mode's own steps, checked
+   for colour-blind separation against the card. A colour never stands alone:
+   the key under a strip and each segment's tooltip say the answer in words. */
+:root, [data-theme="dark"] {
+    --q-1: #338ced; --q-2: #e76624; --q-3: #00a888; --q-4: #d28e05; --q-5: #e24d8b; --q-6: #0aac23;
+    --q-plain: #6e7681;
+}
+[data-theme="light"] {
+    --q-1: #257de0; --q-2: #f47230; --q-3: #00b894; --q-4: #f2a600; --q-5: #ee7fac; --q-6: #008a17;
+    --q-plain: #8c959f;
+}
+.q-strip { margin-top: 8px; }
+.q-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.q-label, .q-note, .q-stable, .q-at { font-size: 11px; color: var(--text-muted); }
+.q-answer { max-width: 100%; font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: -0.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-answer.is-none, .q-none, .q-note { font-weight: 500; color: var(--text-muted); font-style: italic; }
+.q-none { margin-top: 8px; font-size: 12px; }
+.q-stable, .q-at { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* What it read at the moment the scrubber is on. */
+.q-at { margin-left: auto; color: var(--text); }
+.q-bar { position: relative; }
+.q-bar .stage-bar { margin-top: 4px; }
+.q-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1px var(--bg-card); pointer-events: none; }
+/* More answers than colours: only where the answer changed. */
+.stage-bar.is-changes { gap: 2px; }
+.q-strip.is-past .q-bar { opacity: 0.55; }
+
 /* Light dose against the budget */
+/* What perception was asked: the answer on a line, the rest behind it. */
+.asked { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.asked summary { cursor: pointer; }
+.asked-one > summary { display: flex; align-items: baseline; gap: 6px; }
+/* flex takes the summary's own marker away: say it opens. */
+.asked-one > summary::before { content: '▸'; color: var(--text-muted); font-size: 10px; }
+.asked-one[open] > summary::before { content: '▾'; }
+button.asked-t { padding: 0; border: 0; background: none; cursor: pointer; text-decoration: underline dotted; }
+button.asked-t:hover, button.asked-t:focus-visible { color: var(--text); }
+.asked-t, .asked-when, .asked-looks > summary { color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.asked-answer { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked-one[open] > summary .asked-answer { white-space: normal; }
+.asked-body { margin: 4px 0 8px; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-muted); }
+.asked-body p, .asked-body ul { margin: 4px 0; }
+.asked-body ul { padding-left: 16px; }
+.asked-q { font-style: italic; }
+.asked-action { color: var(--text); }
+.asked-look { margin: 6px 0; }
+.asked-look pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; max-height: 160px; overflow: auto; }
+.asked-look.is-error pre { color: var(--accent-red); }
+.asked-why { font-style: italic; }
+.asked-failed { color: var(--accent-red); font-weight: 500; }
+.q-readings { margin-top: 2px; font-size: 12px; }
+.q-readings > summary { cursor: pointer; color: var(--text-muted); font-size: 11px; }
+.q-readings-body { margin: 2px 0 6px 10px; max-height: 280px; overflow: auto; }
+
+/* The same strips and lists in the embryo's panel on the Embryos page. */
+.embryo-readings { padding: 6px 12px 10px; border-top: 1px solid var(--border); }
+.embryo-readings:empty { display: none; }
+.embryo-readings-title { margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+
 .dose { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
 .dose-bar { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; margin-top: 3px; }
 .dose-bar span { display: block; height: 100%; background: var(--accent-green); }
@@ -836,10 +894,12 @@ td.slog-proj { overflow: visible; position: relative; }
    its height. */
 .session-view .embryo-meta, .session-view .stage-bar-key { display: none; }
 .session-view .embryo-details { display: inline; }
-.session-view .embryo-stage { display: inline; font-size: 11.5px; font-weight: 500; }
 .session-view .embryo-header { display: inline-flex; align-items: baseline; margin-right: 6px; }
 .session-view .embryo-header .chip { padding: 0 6px; font-size: 10px; line-height: 15px; }
 .session-view .stage-bar { margin: 4px 0 2px; height: 5px; }
+.session-view .q-strip { margin-top: 3px; }
+.session-view .q-answer { font-size: 11.5px; font-weight: 500; }
+.session-view .q-label, .session-view .q-note, .session-view .q-stable, .session-view .q-at { font-size: 10.5px; }
 .session-view .dose { font-size: 10.5px; margin: 0; }
 /* The record's notes are a panel already: the stream's own card and heading step aside. */
 .session-record .session-stream-card { border: 0; background: none; padding: 0; margin: 0; }
@@ -928,3 +988,8 @@ td.slog-proj { overflow: visible; position: relative; }
 .run-grid dt { color: var(--text-muted); font-weight: 600; }
 .run-grid dd { margin: 0; color: var(--text); display: flex; flex-direction: column; gap: 2px; }
 .run-grid dd > div:first-child { color: var(--text); }
+/* A rule, and under it each time it fired. One that only watched is dashed
+   and says "would have": nothing happened. */
+.run-fired { padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-muted); }
+.run-fired.is-watch { border-left-style: dashed; font-style: italic; }
+.run-watch { padding: 0 5px; border: 1px dashed var(--border-strong, var(--border)); border-radius: 8px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }

@@ -10,6 +10,7 @@ organism module.
 
 from pathlib import Path
 
+from . import questions as questions  # registers this organism's standing questions
 from .biology import BIOLOGY_KNOWLEDGE
 from .detection_defaults import DETECTION_DEFAULTS
 from .detector_presets import get_detector_presets

@@ -3,7 +3,7 @@ Embryo role registry — declarative taxonomy for embryos in a session.
 
 Roles drive multiple behaviors:
 - Cadence policy (default interval, fast/burst eligibility)
-- Detector selection (which observation pipeline runs each round)
+- Standing questions (what perception is asked of each volume)
 - Photodose budget (per-role total exposure ceiling multiplier)
 - UI presentation (color, icon on the map view)
 
@@ -17,12 +17,17 @@ Built-in roles:
   more photodose. Standard perception pipeline.
 - ``lineaging``: lineage-tracing reference — tracks nuclei/divisions. Often
   a pan-nuclear strain, but the strain is separate from this use.
-- ``unassigned``: explicit "not yet classified" state. Imaged like the
-  default until the user resolves the assignment.
+- ``unassigned``: explicit "not yet classified" state. Imaged and staged
+  like the default until the user resolves the assignment.
 
 The default is ``lineaging``: an embryo nobody has said anything about goes
 to the nuclear perception pipeline and is staged. ``test`` is the reporter
 run's role, chosen on purpose.
+
+A role is a preset. Each embryo may carry its own changes to it
+(``EmbryoState.profile``: standing questions added or dropped, a photodose
+multiplier, a patience for empty fields), and :func:`profile_of` is the one
+place that resolves the two into what the embryo actually runs with.
 
 Role classes
 ------------
@@ -32,6 +37,9 @@ Role classes
 """
 
 from dataclasses import dataclass
+from typing import Any
+
+from gently.harness.questions import Question, from_entry
 
 
 @dataclass(frozen=True)
@@ -44,7 +52,9 @@ class EmbryoRole:
     name: str
     description: str
     default_cadence_seconds: float = 300.0
-    detector_name: str | None = None
+    # The standing questions an embryo of this role starts with: names in
+    # gently.harness.questions.REGISTRY, answered on every volume.
+    questions: tuple[str, ...] = ()
     photodose_budget_multiplier: float = 1.0
     ui_color: str = "#999999"
     ui_icon: str = "circle"
@@ -66,7 +76,10 @@ REGISTRY: dict[str, EmbryoRole] = {
         name="unassigned",
         description="No role assigned yet — imaged like the default, lineaging.",
         default_cadence_seconds=300.0,
-        detector_name=None,
+        # Staged, like the default: an embryo marked and never given a role is
+        # still read. (It always was: a role with no detector of its own fell
+        # through to the stage classifier.)
+        questions=("stage",),
         photodose_budget_multiplier=1.0,
         ui_color="#999999",  # Okabe-Ito grey
         ui_icon="circle",
@@ -82,7 +95,7 @@ REGISTRY: dict[str, EmbryoRole] = {
             "candidates."
         ),
         default_cadence_seconds=300.0,
-        detector_name="dopaminergic_signal",  # filled in by Phase 2
+        questions=("reporter_signal",),
         photodose_budget_multiplier=1.0,
         ui_color="#d55e00",  # Okabe-Ito vermilion
         ui_icon="star",
@@ -97,7 +110,7 @@ REGISTRY: dict[str, EmbryoRole] = {
             "standard nuclear-marker perception pipeline."
         ),
         default_cadence_seconds=300.0,
-        detector_name="perception",
+        questions=("stage",),
         photodose_budget_multiplier=10.0,
         ui_color="#56b4e9",  # Okabe-Ito sky blue
         ui_icon="diamond",
@@ -111,7 +124,7 @@ REGISTRY: dict[str, EmbryoRole] = {
             "pan-nuclear strain but the strain is separate from this use."
         ),
         default_cadence_seconds=300.0,
-        detector_name="perception",  # nuclear pipeline, same as calibration
+        questions=("stage",),  # nuclear pipeline, same as calibration
         photodose_budget_multiplier=5.0,
         ui_color="#009e73",  # Okabe-Ito bluish green — CVD-safe vs vermilion/sky blue
         ui_icon="triangle",
@@ -139,3 +152,43 @@ def is_valid_role(name: str) -> bool:
 def list_roles() -> list[str]:
     """All registered role names, sorted."""
     return sorted(REGISTRY.keys())
+
+
+@dataclass(frozen=True)
+class Profile:
+    """What one embryo runs with: its role's preset, then its own changes."""
+
+    role: str
+    default_cadence_seconds: float
+    photodose_budget_multiplier: float
+    no_object_consecutive_terminal: int | None
+    questions: tuple[Question, ...]
+
+
+def profile_of(embryo: Any) -> Profile:
+    """The effective configuration of an embryo: an ``EmbryoState``, or a row
+    read from embryo.yaml (``role`` and ``profile`` keys). An unknown role has
+    the settings of ``unassigned``, as it always did: it is staged."""
+
+    def read(key: str, default: Any) -> Any:
+        got = embryo.get(key) if isinstance(embryo, dict) else getattr(embryo, key, None)
+        return default if got is None else got
+
+    name = read("role", DEFAULT_ROLE)
+    preset = REGISTRY.get(name) or REGISTRY["unassigned"]
+    own = read("profile", {})
+    added = {e.get("name"): e for e in own.get("questions") or [] if isinstance(e, dict)}
+    dropped = set(own.get("dropped") or [])
+    entries = [added.pop(n, {"name": n}) for n in preset.questions if n not in dropped]
+    questions = [q for q in map(from_entry, entries + list(added.values())) if q is not None]
+    return Profile(
+        role=name,
+        default_cadence_seconds=preset.default_cadence_seconds,
+        photodose_budget_multiplier=float(
+            own.get("photodose_budget_multiplier", preset.photodose_budget_multiplier)
+        ),
+        no_object_consecutive_terminal=own.get(
+            "no_object_consecutive_terminal", preset.no_object_consecutive_terminal
+        ),
+        questions=tuple(questions),
+    )

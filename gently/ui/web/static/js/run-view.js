@@ -202,7 +202,23 @@ const RunView = {
         const rules = [];
         for (const r of (strategy && strategy.triggers) || []) {
             const who = (r.applies_to || []).length ? ` (${r.applies_to.join(', ')})` : '';
-            rules.push(`${r.label}${who}: when ${r.when_text}, ${r.then_text}`);
+            // A rule that only watches is judged as any other and changes
+            // nothing: it is marked as one, and each time it would have acted
+            // reads as what it would have done, never as something that happened.
+            const watching = !!r.watch_only;
+            const line = this._el('div', `run-rule${watching ? ' is-watch' : ''}`);
+            if (watching) line.append(this._el('span', 'run-watch', 'watch only'), ' ');
+            line.append(`${r.label}${who}: when ${r.when_text}, ${r.then_text}`);
+            rules.push(line);
+            for (const e of planned) {
+                for (const ev of (e.trigger_events || []).filter(x => x.trigger_id === r.id)) {
+                    const watched = ev.watch_only ?? watching;
+                    const where = `on ${labelOf(e.id)} at ${M.fmtClock(ev.at)}${ev.count > 1 ? `, ${ev.count} times` : ''}`;
+                    rules.push(this._el('div', `run-fired${watched ? ' is-watch' : ''}`, watched
+                        ? `would have ${ev.would_have || 'acted'} ${where}: nothing changed`
+                        : `fired ${where}`));
+                }
+            }
         }
         for (const m of (strategy && strategy.monitoring_modes) || []) {
             if (!m.name || m.name === 'idle') continue;
