@@ -101,6 +101,7 @@ class TimelapseOrchestrator:
         store: Optional["FileStore"] = None,
         claude_client=None,
         temperature_provider=None,
+        api_enabled: bool = True,
     ):
         """
         Parameters
@@ -128,6 +129,16 @@ class TimelapseOrchestrator:
         self.perceiver = perceiver
         self.on_volume_callback = on_volume_callback
         self.claude_client = claude_client
+        # False under --no-api: the client is then a real one holding a
+        # placeholder key, so "is there a client" does not say whether the
+        # model can be asked.
+        self.api_enabled = api_enabled
+        # What this run may spend on standing questions someone wrote in words
+        # (each is a model call per volume), and what it has spent. None is no
+        # cap. The stage and an organism's own questions are not counted.
+        self._question_budget_usd: float | None = settings.api.question_budget_usd
+        self._question_spent_usd = 0.0
+        self._question_budget_announced = False
 
         # Zero-arg callable returning the latest temperature sample dict (or None).
         # Threaded from the agent's TemperatureSampler so burst frames carry a
@@ -217,23 +228,20 @@ class TimelapseOrchestrator:
         # Interval adjustment rules
         self._interval_rules: list[IntervalRule] = []
         self._applied_rules: dict[str, set[str]] = {}  # embryo_id -> set of applied rule names
-        self._interval_rule_consecutive: dict[
-            str, dict[str, int]
-        ] = {}  # embryo_id -> {rule_name: consecutive matches}
+        # embryo_id -> {(rule key, question): consecutive matches}
+        self._interval_rule_consecutive: dict[str, dict[Any, int]] = {}
 
         # Phase 5 reactive control: per-line power rules (sticky-downward
         # ramp on saturation, etc). Evaluated alongside _interval_rules in
         # _check_adaptive_rules / _check_interval_rules.
         self._power_rules: list[PowerRule] = []
-        self._power_rule_consecutive: dict[
-            str, dict[str, int]
-        ] = {}  # embryo_id -> {rule_name: count}
+        self._power_rule_consecutive: dict[str, dict[Any, int]] = {}  # as above
 
         # Auto-burst rules: fire queue_burst() once per embryo on a
         # structure/intensity predicate match. One-time semantics are
         # enforced by queue_burst via _burst_applied.
         self._burst_rules: list[Any] = []  # List[BurstRule] without forward import
-        self._burst_rule_consecutive: dict[str, dict[str, int]] = {}
+        self._burst_rule_consecutive: dict[str, dict[Any, int]] = {}
 
         # Active monitoring modes (declarative anticipation bundles).
         self._active_monitoring_modes: list[Any] = []
@@ -467,6 +475,12 @@ class TimelapseOrchestrator:
             self._trace_dir = settings.storage.traces_dir / self._session_id
             self._trace_dir.mkdir(parents=True, exist_ok=True)
             logger.info(f"Trace file storage enabled: {self._trace_dir}")
+
+        # A new run starts its spending on custom questions from nothing.
+        self._question_spent_usd = 0.0
+        self._question_budget_announced = False
+        for e in self.experiment.embryos.values():
+            e.questions_paused = None
 
         # Create a perception run in the unified store
         self._perception_run_id = None
@@ -848,6 +862,52 @@ class TimelapseOrchestrator:
         if base_dose_budget_ms is None:
             return "Photodose budget enforcement disabled."
         return f"Photodose budget set: {base_dose_budget_ms:.0f} ms base (scaled per role)."
+
+    def set_question_budget(self, usd: float | None) -> str:
+        """Set what this run may spend on custom standing questions, in US
+        dollars. None removes the cap. Raising it above what is spent starts
+        the paused questions again on the next volume."""
+        if usd is not None and (isinstance(usd, bool) or usd < 0):
+            raise ValueError("the budget is a number of dollars, 0 or more, or none")
+        self._question_budget_usd = None if usd is None else float(usd)
+        if not self._question_budget_spent():
+            self._question_budget_announced = False
+            for e in self.experiment.embryos.values():
+                e.questions_paused = None
+            self.experiment.notify_embryos_changed()
+        spent = f"${self._question_spent_usd:.2f} spent so far"
+        if usd is None:
+            return f"Custom questions have no spending cap ({spent})."
+        return f"Custom questions may spend ${usd:.2f} in this run ({spent})."
+
+    def _question_budget_spent(self) -> bool:
+        cap = self._question_budget_usd
+        return cap is not None and self._question_spent_usd >= cap
+
+    def _pause_for_budget(self, embryo_state: EmbryoState) -> None:
+        """The run's budget for custom questions is spent: mark this embryo's
+        as paused, and say so once for the run, on the event bus and so on the
+        timeline. Never silently."""
+        if embryo_state.questions_paused != "budget":
+            embryo_state.questions_paused = "budget"
+            self.experiment.notify_embryos_changed()
+        if self._question_budget_announced:
+            return
+        self._question_budget_announced = True
+        line = (
+            f"Custom standing questions are paused: this run has spent "
+            f"${self._question_spent_usd:.2f} of its ${self._question_budget_usd:.2f} on them. "
+            "The stage and the built-in questions carry on. Raise the budget to resume."
+        )
+        logger.warning(line)
+        self._emit_event(
+            EventType.QUESTION_BUDGET_SPENT,
+            {
+                "spent_usd": round(self._question_spent_usd, 4),
+                "budget_usd": self._question_budget_usd,
+                "message": line,
+            },
+        )
 
     def _mind_the_clock(self, now: datetime) -> None:
         """Carry the round times back when the wall clock is put back.
@@ -3065,6 +3125,11 @@ class TimelapseOrchestrator:
             "total_timepoints": self._total_timepoints,
             "dose_budget_base_ms": self._dose_budget_base_ms,
             "dose_budget_exceeded": sorted(self._dose_budget_exceeded),
+            "question_budget": {
+                "budget_usd": self._question_budget_usd,
+                "spent_usd": round(self._question_spent_usd, 4),
+                "spent": self._question_budget_spent(),
+            },
             "burst_applied": sorted(self._burst_applied),
             "burst_in_progress": self._burst_in_progress,
             "exclusive_queue": [
@@ -3114,6 +3179,15 @@ class TimelapseOrchestrator:
         self._total_timepoints = int(doc.get("total_timepoints", self._total_timepoints))
         self._dose_budget_base_ms = doc.get("dose_budget_base_ms")
         self._dose_budget_exceeded = set(doc.get("dose_budget_exceeded") or [])
+        # Absent in a checkpoint from before the budget: the setting's default.
+        if isinstance(doc.get("question_budget"), dict):
+            kept = doc["question_budget"]
+            cap = kept.get("budget_usd")
+            self._question_budget_usd = None if cap is None else float(cap)
+            self._question_spent_usd = float(kept.get("spent_usd") or 0.0)
+        # Said once in the run's first life; the embryos are marked again as
+        # their questions come due.
+        self._question_budget_announced = self._question_budget_spent()
         self._burst_applied = set(doc.get("burst_applied") or [])
         self._burst_in_progress = doc.get("burst_in_progress")
         bf_doc = doc.get("bf")
@@ -3540,8 +3614,15 @@ class TimelapseOrchestrator:
         names a ``trigger_question`` judges that question's readings only; one
         that names none judges the built-in questions' and never a custom
         one's (``custom``). A reading a rule does not judge leaves its run of
-        consecutive matches alone, so an embryo with several questions can
-        still satisfy ``confirm_timepoints``.
+        consecutive matches alone, and a rule's run is counted per question,
+        so an embryo with several questions can still satisfy
+        ``confirm_timepoints``. A rule that names a detector judges that
+        detector's readings only (power and burst rules; an interval rule's
+        detector is an alternative to its answer, as it always was).
+
+        One-time bookkeeping and the runs are kept per rule *and* whether it
+        is watch-only (`_rule_key`): a watch-only rule and the real rule of
+        the same name do not use up each other's firing.
 
         A ``watch_only`` rule goes through all of it, and where it would act
         it changes nothing: its TRIGGER_FIRED carries ``watch_only`` and
@@ -3572,6 +3653,10 @@ class TimelapseOrchestrator:
         for prule in self._power_rules:
             if not prule.hears(question, custom):
                 continue
+            # A rule that names a detector judges that detector's readings.
+            if prule.trigger_detector and prule.trigger_detector != detector_name:
+                continue
+            key, run = self._rule_key(prule), (self._rule_key(prule), question)
             matches = prule.matches(
                 embryo_id=embryo_id,
                 detector_name=detector_name,
@@ -3581,15 +3666,15 @@ class TimelapseOrchestrator:
 
             # Track consecutive matches for confirm_timepoints.
             if matches:
-                consec[prule.name] = consec.get(prule.name, 0) + 1
+                consec[run] = consec.get(run, 0) + 1
             else:
-                consec[prule.name] = 0
+                consec[run] = 0
                 continue
 
-            if consec[prule.name] < max(1, prule.confirm_timepoints + 1):
+            if consec[run] < max(1, prule.confirm_timepoints + 1):
                 continue  # need more consecutive matches before applying
 
-            if prule.one_time and prule.name in applied:
+            if prule.one_time and key in applied:
                 continue
 
             current = estate.laser_power_488_pct if prule.wavelength == 488 else None
@@ -3601,7 +3686,7 @@ class TimelapseOrchestrator:
             if abs(new_pct - current) < 1e-6:
                 # At floor/ceiling — nothing to do.
                 if prule.one_time:
-                    applied.add(prule.name)
+                    applied.add(key)
                 continue
 
             if prule.wavelength == 488 and not prule.watch_only:
@@ -3669,7 +3754,7 @@ class TimelapseOrchestrator:
             )
 
             if prule.one_time:
-                applied.add(prule.name)
+                applied.add(key)
 
         # ---- Interval rules: per-source-embryo scope ----
         # A match for embryo X applies the cadence change to embryo X only.
@@ -3680,9 +3765,10 @@ class TimelapseOrchestrator:
         iconsec = self._interval_rule_consecutive[embryo_id]
 
         for rule in self._interval_rules:
+            key, run = self._rule_key(rule), (self._rule_key(rule), question)
             # Skip if already applied for this embryo (one-time rules)
-            if rule.one_time and rule.name in applied:
-                iconsec[rule.name] = 0
+            if rule.one_time and key in applied:
+                iconsec[run] = 0
                 continue
             if not rule.hears(question, custom):
                 continue
@@ -3694,13 +3780,13 @@ class TimelapseOrchestrator:
             )
 
             if matches:
-                iconsec[rule.name] = iconsec.get(rule.name, 0) + 1
+                iconsec[run] = iconsec.get(run, 0) + 1
             else:
-                iconsec[rule.name] = 0
+                iconsec[run] = 0
                 continue
 
             # Require N+1 consecutive matches before firing (N = confirm_timepoints).
-            if iconsec[rule.name] < max(1, rule.confirm_timepoints + 1):
+            if iconsec[run] < max(1, rule.confirm_timepoints + 1):
                 continue
 
             target = self._embryo_states.get(embryo_id)
@@ -3751,7 +3837,7 @@ class TimelapseOrchestrator:
             )
 
             if rule.one_time:
-                applied.add(rule.name)
+                applied.add(key)
 
         # ---- Burst rules: queue a one-shot burst on stable structure ----
         # queue_burst enforces one-time-per-embryo via _burst_applied, so
@@ -3762,10 +3848,13 @@ class TimelapseOrchestrator:
 
         for brule in self._burst_rules:
             if embryo_id in self._burst_applied:
-                bconsec[brule.name] = 0
+                bconsec.clear()
                 continue
             if custom:
                 continue  # a burst rule reads a detector's findings
+            if brule.trigger_detector and brule.trigger_detector != detector_name:
+                continue
+            run = (brule.name, question)
 
             matches = brule.matches(
                 embryo_id=embryo_id,
@@ -3775,12 +3864,12 @@ class TimelapseOrchestrator:
             )
 
             if matches:
-                bconsec[brule.name] = bconsec.get(brule.name, 0) + 1
+                bconsec[run] = bconsec.get(run, 0) + 1
             else:
-                bconsec[brule.name] = 0
+                bconsec[run] = 0
                 continue
 
-            if bconsec[brule.name] < max(1, brule.confirm_timepoints + 1):
+            if bconsec[run] < max(1, brule.confirm_timepoints + 1):
                 continue
 
             result = self.queue_burst(
@@ -3815,6 +3904,14 @@ class TimelapseOrchestrator:
                 structure_quality,
                 result,
             )
+
+    @staticmethod
+    def _rule_key(rule) -> str:
+        """What a rule's bookkeeping is filed under. A watch-only rule has its
+        own, so it neither fires for the real rule of the same name nor shares
+        its run of matches. A real rule's key is its name, as checkpoints from
+        before watch-only rules have it."""
+        return f"{rule.name} (watch only)" if getattr(rule, "watch_only", False) else rule.name
 
     def _finalize_perception_run(self, status: str = "completed", error_message: str | None = None):
         """Mark the perception run as finished in FileStore."""
@@ -3889,8 +3986,17 @@ class TimelapseOrchestrator:
         The profile is read here, per volume, so a question added or dropped
         mid-run takes effect on the next volume.
         """
+        if not self.api_enabled:
+            # Every question is answered by a model, and this session has none.
+            if not getattr(self, "_said_no_model", False):
+                self._said_no_model = True
+                logger.info("Running without the model: no standing question is answered.")
+            return
         for index, question in enumerate(profile_of(embryo_state).questions):
             if not question.due(timepoint):
+                continue
+            if question.custom and self._question_budget_spent():
+                self._pause_for_budget(embryo_state)
                 continue
             # The embryo's first question owns t{NNNN}.json; others name theirs.
             record = await self._answer(
@@ -3953,7 +4059,9 @@ class TimelapseOrchestrator:
         other reading goes to investigations.jsonl.
 
         A failed reading is recorded and goes no further: it is nobody's
-        latest answer, it is not emitted, and no rule sees it.
+        latest answer, it is not emitted, and no rule sees it. A reading older
+        than the embryo's latest for the question is recorded and emitted
+        (marked ``late``) and changes nothing else.
         """
         embryo_id, timepoint, answer = embryo_state.id, record["timepoint"], record["answer"]
         details, trace = record.get("details") or {}, record.get("trace") or {}
@@ -3965,20 +4073,31 @@ class TimelapseOrchestrator:
                 self._store.append_investigation(self._session_id, embryo_id, kept)
             except Exception as e:
                 logger.warning(f"Failed to store reading: {e}")
+        if question.custom:
+            # Spent whether or not it gave an answer.
+            self._question_spent_usd += float(trace.get("cost_usd") or 0.0)
         if record.get("status", "ok") != "ok":
             return
 
+        # Perception runs in the background, so a slow reading of t can come
+        # back after the reading of t+1. It is recorded and shown at its own
+        # timepoint, and it is not the embryo's latest answer: it does not
+        # move stable_for, the empty-field count or any rule's run of matches.
+        held = embryo_state.answers.get(question.name) or {}
+        late = timepoint < int(held.get("timepoint") or 0)
         # How many readings in a row gave this answer. The stage classifier
         # keeps its own count; otherwise it is counted here.
-        held = embryo_state.answers.get(question.name) or {}
         stable_for = record.get("stable_for") or (
             int(held.get("stable_for") or 0) + 1 if held.get("answer") == answer else 1
         )
-        embryo_state.answers[question.name] = {
-            "answer": answer,
-            "timepoint": timepoint,
-            "stable_for": stable_for,
-        }
+        if late:
+            stable_for = 1
+        else:
+            embryo_state.answers[question.name] = {
+                "answer": answer,
+                "timepoint": timepoint,
+                "stable_for": stable_for,
+            }
 
         event_data: dict[str, Any] = {
             "embryo_id": embryo_id,
@@ -3990,6 +4109,7 @@ class TimelapseOrchestrator:
             "by": record["by"],
             "stable_for": stable_for,
             "custom": question.custom,
+            "late": late,
         }
         also: list[tuple[EventType, dict]] = []
         rules: dict[str, Any] = {}
@@ -4000,7 +4120,8 @@ class TimelapseOrchestrator:
                 if key in details:
                     event_data[key] = details[key]
             hatched = ("hatching", answer) if answer in ("hatching", "hatched") else None
-            self._count_empty_fields(embryo_state, answer, timepoint)
+            if not late:
+                self._count_empty_fields(embryo_state, answer, timepoint)
         elif question.detector:
             detector_name = trace.get("detector") or question.detector
             has_hatched = bool(details.get("has_hatched"))
@@ -4059,6 +4180,8 @@ class TimelapseOrchestrator:
         self._emit_event(EventType.DETECTOR_EVALUATED, event_data)
         for event_type, data in also:
             self._emit_event(event_type, data)
+        if late:
+            return
 
         self._check_interval_rules(
             embryo_id=embryo_id,

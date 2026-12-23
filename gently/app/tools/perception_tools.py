@@ -68,9 +68,15 @@ async def investigate(
 
     Raises ValueError when there is nothing stored to look at.
     """
-    timepoints = sorted({v["timepoint"] for v in store.list_volumes(session_id, embryo_id)})
+    held = getattr(perception, "_frames", {}).get(embryo_id, {})
     if volume is not None and timepoint is not None:
-        timepoints = sorted({*timepoints, timepoint})
+        # The run's path, once per question per volume: what perception holds
+        # and the volume in hand. Listing the embryo's volumes parses every
+        # sidecar on disk, which grows with the run.
+        timepoints = sorted({*held, timepoint})
+    else:
+        listed = await asyncio.to_thread(store.list_volumes, session_id, embryo_id)
+        timepoints = sorted({v["timepoint"] for v in listed})
     if not timepoints:
         raise ValueError(f"no volumes are stored for {embryo_id} in this session")
     at = timepoints[-1] if timepoint is None else timepoint
@@ -79,7 +85,8 @@ async def investigate(
             f"{embryo_id} has no volume at t{at}; it has t{timepoints[0]} to t{timepoints[-1]}"
         )
 
-    voxel = (store.get_volume_meta(session_id, embryo_id, at) or {}).get("voxel_size_um")
+    meta = await asyncio.to_thread(store.get_volume_meta, session_id, embryo_id, at)
+    voxel = (meta or {}).get("voxel_size_um")
     if voxel and len(voxel) == 3:
         # An uncalibrated volume has no z step of its own: keep perception's.
         perception.voxel_um = tuple(
@@ -96,7 +103,6 @@ async def investigate(
     # A standing question comes back every volume: what perception already
     # holds of the earlier timepoints is not read from disk again. The one
     # asked about is taken in last, so it is the volume the tools measure.
-    held = getattr(perception, "_frames", {}).get(embryo_id, {})
     for t in [t for t in timepoints if t <= at][-HISTORY:]:
         if t == at or t not in held:
             await asyncio.to_thread(take_in, t)
@@ -116,12 +122,16 @@ async def investigate(
 
 
 def reading_of(result: Any, timepoint: int, *, question: str, asked: str, by: str) -> dict:
-    """The reading an `Investigation` is kept as."""
+    """The reading an `Investigation` is kept as. One that ended without an
+    answer (a refusal, a reply that would not parse) carries the question's
+    fallback word, which is not an answer: it is kept as failed."""
+    answered = bool(result.trace.get("answered", True))
     return questions.reading(
         question,
         asked=asked,
-        answer=result.answer,
-        stated_confidence=result.confidence,
+        answer=result.answer if answered else None,
+        status="ok" if answered else "failed",
+        stated_confidence=result.confidence if answered else None,
         reasoning=result.reasoning,
         evidence=result.evidence,
         details=result.details,
@@ -243,6 +253,11 @@ async def ask_perception(
 
     trace = result.trace
     cost = trace.get("cost_usd")
+    if not trace.get("answered", True):
+        return (
+            f"Perception gave no answer ({trace.get('stop_reason') or 'no reply'}). "
+            + (result.reasoning or "")
+        ).strip()
     lines = [result.answer]
     if result.details.get("action"):
         lines.append(f"What follows: {result.details['action']}")
@@ -293,6 +308,12 @@ require the same answer several volumes running). Without `answers` the reply is
 text, for reading only. The answers are filed under a short name made from the question,
 which this tool returns; each one says what it rests on and what it cost.
 
+A run has one budget for these questions across all its embryos ($25 unless changed).
+When it is spent they stop being asked, the run says so once, and the session state
+shows them as paused; the stage and the built-in questions carry on. Set
+`run_budget_usd` to change the budget for the current run (a higher one starts paused
+questions again).
+
 For something you want to know once, about volumes already stored, use ask_perception
 instead: it costs one call, not one per volume.""",
     category=ToolCategory.ANALYSIS,
@@ -317,6 +338,7 @@ async def watch_for(
     question: str,
     answers: list[str] | None = None,
     every: int = 1,
+    run_budget_usd: float | None = None,
     context: dict | None = None,
 ) -> str:
     """Add a standing question to an embryo.
@@ -331,8 +353,20 @@ async def watch_for(
         The fixed set of answers perception must choose from. Leave out for free text.
     every : int
         Answer on every Nth timepoint. 1 is every volume.
+    run_budget_usd : float
+        What the current run may spend on custom questions in all, in US dollars.
+        Leave out to keep the budget as it is.
     """
-    return _change_standing(context, embryo_id, watch=question, answers=answers, every=every)
+    said = _change_standing(context, embryo_id, watch=question, answers=answers, every=every)
+    if run_budget_usd is None or said.startswith("Error"):
+        return said
+    orchestrator = getattr((context or {}).get("agent"), "timelapse_orchestrator", None)
+    if orchestrator is None:
+        return said + " The budget was not changed: there is no run to set it on."
+    try:
+        return said + " " + orchestrator.set_question_budget(run_budget_usd)
+    except ValueError as e:
+        return said + f" The budget was not changed: {e}."
 
 
 @tool(

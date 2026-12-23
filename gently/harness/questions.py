@@ -29,6 +29,8 @@ from typing import Any
 # A custom question is a model call on every volume it is due on.
 MAX_CUSTOM_PER_EMBRYO = 4
 MAX_WORDS = 400
+MAX_CHOICES = 12
+MAX_CHOICE_LENGTH = 60
 
 
 @dataclass(frozen=True)
@@ -97,12 +99,17 @@ def register(question: Question) -> Question:
 
 def from_entry(entry: dict[str, Any]) -> Question | None:
     """The question an embryo's stored entry stands for; None when it names a
-    built-in that is not registered (its organism is not loaded)."""
+    built-in that is not registered (its organism is not loaded). A registered
+    name is always the built-in, whatever else the entry says: words cannot
+    stand in for a built-in question."""
     name = str(entry.get("name") or "")
     try:
         every = max(1, int(entry.get("every") or 1))
     except (TypeError, ValueError):
         every = 1
+    known = REGISTRY.get(name)
+    if known:
+        return replace(known, every=every)
     if entry.get("asked"):
         asked = str(entry["asked"])
         return Question(
@@ -112,8 +119,7 @@ def from_entry(entry: dict[str, Any]) -> Question | None:
             asked=asked,
             every=every,
         )
-    known = REGISTRY.get(name)
-    return replace(known, every=every) if known else None
+    return None
 
 
 def slug(words: str) -> str:
@@ -171,12 +177,21 @@ def stable_for(answers: Iterable[Any]) -> int:
     return run
 
 
-def legacy_question(word: str | None) -> str:
-    """The question a word in an old predictions.jsonl answered. Before
-    readings, a detector's answer was filed there as a pretend stage."""
-    stages = REGISTRY["stage"].choices
+def legacy_question(words: Iterable[str | None], role: str | None = None) -> str:
+    """The question an embryo's rows in an old predictions.jsonl answered.
+    Before readings, a detector's answers were filed there as pretend stages,
+    and an embryo had one question. Any word only a detector says makes them
+    all that detector's; words both could say (``hatched``) go by the role."""
+    said = {w for w in words if w}
+    stages = set(REGISTRY["stage"].choices)
+    from gently.harness.roles import REGISTRY as ROLES
+
+    preset = ROLES[role].questions if role in ROLES else ()
     for q in REGISTRY.values():
-        if q.detector and word in q.choices and word not in stages:
+        if not q.detector:
+            continue
+        theirs = set(q.choices) | {"unknown"}
+        if (said & theirs) - stages or (said and said <= theirs and preset == (q.name,)):
             return q.name
     return "stage"
 
@@ -186,10 +201,10 @@ def set_standing(
     embryo_id: str,
     *,
     by: str,
-    watch: str | None = None,
-    answers: Iterable[str] | None = None,
-    every: int = 1,
-    drop: str | None = None,
+    watch: Any = None,
+    answers: Any = None,
+    every: Any = 1,
+    drop: Any = None,
     exactly: Iterable[dict[str, Any]] | None = None,
     store: Any = None,
     session_id: str | None = None,
@@ -215,53 +230,99 @@ def set_standing(
         raise ValueError(f"unknown embryo {embryo_id}; there are {sorted(experiment.embryos)}")
     if sum(x is not None for x in (watch, drop, exactly)) != 1:
         raise ValueError("give exactly one of watch, drop, exactly")
-    role = ROLES.get(getattr(embryo, "role", DEFAULT_ROLE))
-    preset = role.questions if role else ()
+    role = ROLES.get(getattr(embryo, "role", DEFAULT_ROLE)) or ROLES["unassigned"]
+    preset = role.questions
     added = {e["name"]: dict(e) for e in embryo.profile.get("questions") or [] if e.get("name")}
     dropped = set(embryo.profile.get("dropped") or [])
 
-    def wanted(words: str, choices: Iterable[str] | None, n: Any) -> dict[str, Any]:
-        words = str(words or "").strip()
-        if not words:
-            raise ValueError("a question needs a name or words")
+    carried = {q.name: q for q in profile_of(embryo).questions}
+
+    def wanted(words: Any, choices: Any, n: Any) -> dict[str, Any]:
+        if not isinstance(words, str) or not words.strip():
+            raise ValueError("a question is a name or words, as text")
+        words = words.strip()
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise ValueError("every must be a whole number, 1 or more")
-        if words in REGISTRY:
-            if REGISTRY[words].source != "volume":
+        if choices is not None and (
+            isinstance(choices, (str, bytes, dict)) or not isinstance(choices, Iterable)
+        ):
+            raise ValueError("answers must be a list of words")
+        fixed = [str(c).strip() for c in choices or []]
+        # Words that come to a built-in's name are that built-in: a question in
+        # words never stands in for the stage or a detector's question.
+        name = words if words in REGISTRY else slug(words)
+        if name in REGISTRY:
+            known = REGISTRY[name]
+            if known.source != "volume":
                 raise ValueError(
-                    f"{words} is read from {REGISTRY[words].source} images, and "
-                    f"{REGISTRY[words].source} reading is not built yet"
+                    f"{name} is read from {known.source} images, and "
+                    f"{known.source} reading is not built yet"
                 )
-            if choices:
-                raise ValueError(f"{words} is a built-in question; its answers are fixed")
-            return {"name": words, "every": n}
+            if fixed and fixed != list(known.choices):
+                raise ValueError(
+                    f"{name} is a built-in question; its answers are fixed: "
+                    f"{', '.join(known.choices)}"
+                )
+            return {"name": name, "every": n}
         if len(words) > MAX_WORDS:
             raise ValueError(f"the question is too long ({MAX_WORDS} characters at most)")
-        fixed = [str(c).strip() for c in choices or []]
         if any(not c for c in fixed) or len(set(fixed)) != len(fixed) or len(fixed) == 1:
             raise ValueError("answers must be two or more different words, or left out")
-        return {"name": slug(words), "every": n, "asked": words, "choices": fixed}
+        if len(fixed) > MAX_CHOICES or any(len(c) > MAX_CHOICE_LENGTH for c in fixed):
+            raise ValueError(
+                f"at most {MAX_CHOICES} answers, each {MAX_CHOICE_LENGTH} characters or fewer"
+            )
+        other = carried.get(name)
+        if other is not None and other.asked != words:
+            raise ValueError(
+                f"too like a question {embryo_id} already carries ({other.asked!r}): "
+                f"both would be filed as '{name}'. Stop watching that one, or reword this."
+            )
+        return {"name": name, "every": n, "asked": words, "choices": fixed}
 
     if watch is not None:
         entry = wanted(watch, answers, every)
         added[entry["name"]] = entry
         dropped.discard(entry["name"])
     elif drop is not None:
+        if not isinstance(drop, str) or not drop.strip():
+            raise ValueError("name the question to stop watching, as text")
+        drop = drop.strip()
         name = drop if drop in added or drop in preset else slug(drop)
         if name in added:
             del added[name]
         elif name not in preset or name in dropped:
-            standing = [q.name for q in profile_of(embryo).questions]
-            raise ValueError(f"{embryo_id} has no standing question {drop!r}; it has {standing}")
+            raise ValueError(
+                f"{embryo_id} has no standing question {drop!r}; it has {sorted(carried)}"
+            )
         if name in preset:
             dropped.add(name)
     else:
         assert exactly is not None
-        entries = [
-            wanted(e.get("asked") or e.get("name") or "", e.get("choices"), e.get("every", 1))
-            for e in exactly
-        ]
-        names = {e["name"] for e in entries}
+        entries = []
+        for e in exactly:
+            if not isinstance(e, dict):
+                raise ValueError("each question is an object: {name} or {asked, choices, every}")
+            had = carried.get(e.get("name") or "")
+            if had is not None and e.get("asked") in (None, had.asked):
+                # What the embryo already carries comes back as it is: only its
+                # cadence can be changed here. (The list the server returns can
+                # be sent straight back.)
+                n = e.get("every", had.every)
+                if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                    raise ValueError("every must be a whole number, 1 or more")
+                entries.append(replace(had, every=n).entry())
+            else:
+                words = e.get("asked") or e.get("name")
+                if not e.get("asked") and isinstance(words, str) and slug(words) not in REGISTRY:
+                    raise ValueError(
+                        f"{embryo_id} carries no question named {words!r}, and it is not a "
+                        "built-in: give the words of a new question as `asked`"
+                    )
+                entries.append(wanted(words, e.get("choices"), e.get("every", 1)))
+        names = [e["name"] for e in entries]
+        if len(set(names)) != len(names):
+            raise ValueError("the same question is in the list twice")
         dropped = {n for n in preset if n not in names}
         # A preset question at its preset cadence needs no entry of its own.
         added = {
@@ -289,5 +350,9 @@ def set_standing(
     }
     if store is not None and session_id:
         store.register_embryo(session_id, embryo_id, role=embryo.role, profile=profile)
+    now = list(profile_of(embryo).questions)
+    # A question no longer asked has no latest answer: a stop or a summary
+    # must not go on reading the last thing it said.
+    embryo.answers = {k: v for k, v in embryo.answers.items() if k in {q.name for q in now}}
     experiment.notify_embryos_changed()
-    return list(profile_of(embryo).questions)
+    return now

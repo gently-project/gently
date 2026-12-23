@@ -205,8 +205,21 @@ class TimelapseStateTracker:
                 self.detection_reasoning[eid].append(detection)
 
                 # Update embryo's current stage if perception result
-                if data.get("stage") and eid in self.embryos:
-                    self.embryos[eid]["current_stage"] = data.get("stage")
+                # current_stage is the stage question's answer and nothing
+                # else: another question's word (a reporter's "lit_up") is in
+                # `answers`, by question. A late reading is not the latest.
+                if eid in self.embryos and not data.get("late"):
+                    question = data.get("question") or (
+                        "stage" if data.get("detector_name") == "perception" else None
+                    )
+                    if question == "stage" and data.get("stage"):
+                        self.embryos[eid]["current_stage"] = data.get("stage")
+                    if question and data.get("answer") is not None:
+                        self.embryos[eid].setdefault("answers", {})[question] = {
+                            "answer": data.get("answer"),
+                            "timepoint": timepoint,
+                            "stable_for": data.get("stable_for"),
+                        }
 
         elif event_type == "EMBRYO_DETECTED":
             # An embryo was marked / registered (typically from the map

@@ -17,8 +17,8 @@ Built-in roles:
   more photodose. Standard perception pipeline.
 - ``lineaging``: lineage-tracing reference — tracks nuclei/divisions. Often
   a pan-nuclear strain, but the strain is separate from this use.
-- ``unassigned``: explicit "not yet classified" state. Imaged like the
-  default until the user resolves the assignment.
+- ``unassigned``: explicit "not yet classified" state. Imaged and staged
+  like the default until the user resolves the assignment.
 
 The default is ``lineaging``: an embryo nobody has said anything about goes
 to the nuclear perception pipeline and is staged. ``test`` is the reporter
@@ -76,7 +76,10 @@ REGISTRY: dict[str, EmbryoRole] = {
         name="unassigned",
         description="No role assigned yet — imaged like the default, lineaging.",
         default_cadence_seconds=300.0,
-        questions=(),
+        # Staged, like the default: an embryo marked and never given a role is
+        # still read. (It always was: a role with no detector of its own fell
+        # through to the stage classifier.)
+        questions=("stage",),
         photodose_budget_multiplier=1.0,
         ui_color="#999999",  # Okabe-Ito grey
         ui_icon="circle",
@@ -165,7 +168,7 @@ class Profile:
 def profile_of(embryo: Any) -> Profile:
     """The effective configuration of an embryo: an ``EmbryoState``, or a row
     read from embryo.yaml (``role`` and ``profile`` keys). An unknown role has
-    the settings of ``unassigned``, as it always did."""
+    the settings of ``unassigned``, as it always did: it is staged."""
 
     def read(key: str, default: Any) -> Any:
         got = embryo.get(key) if isinstance(embryo, dict) else getattr(embryo, key, None)

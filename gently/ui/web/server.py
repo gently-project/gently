@@ -487,7 +487,8 @@ class VisualizationServer(Service):
                     uid = f"volume_{eid}_t{tp:04d}"
                     puids[tp] = uid
                     stage = p.get("predicted_stage")
-                    last_stage = stage or last_stage
+                    if not p.get("detector_name"):  # a row of predictions.jsonl: a stage
+                        last_stage = stage or last_stage
                     items.append(
                         {
                             "timepoint": tp,

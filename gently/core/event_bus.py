@@ -183,6 +183,10 @@ class EventType(Enum):
     ML_EVALUATION_COMPLETED = auto()
     ML_SUBAGENT_STATUS = auto()  # subagent thinking/planning updates
 
+    # The run's budget for custom standing questions is spent and they have
+    # stopped being asked. Once per run. {spent_usd, budget_usd, message}
+    QUESTION_BUDGET_SPENT = auto()
+
 
 # High-volume telemetry events that skip the bounded history deque. These
 # fire many times per second and would push out events that humans actually

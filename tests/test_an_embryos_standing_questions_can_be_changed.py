@@ -166,11 +166,102 @@ def test_the_ui_changes_them_through_the_same_door(agent):
     assert client.put("/api/embryos/embryo_1/questions", json={"questions": "x"}).status_code == 400
 
 
+def test_the_list_the_server_returns_can_be_sent_straight_back(agent):
+    client = _client(agent, data)
+    client.put(
+        "/api/embryos/embryo_1/questions",
+        json={"watch": "Has it hatched?", "answers": ["yes", "no"], "every": 3},
+    )
+    listed = client.put(
+        "/api/embryos/embryo_1/questions", json={"watch": "reporter_signal"}
+    ).json()["questions"]
+    before = agent.store.get_embryo(SID, "embryo_1")["profile"]
+
+    r = client.put("/api/embryos/embryo_1/questions", json={"questions": listed})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["questions"] == listed
+    assert agent.store.get_embryo(SID, "embryo_1")["profile"] == before
+    # only the cadence of one it already carries changes; its words stay its words
+    r = client.put(
+        "/api/embryos/embryo_1/questions",
+        json={"questions": [{"name": "has_it_hatched", "every": 5}]},
+    )
+    (kept,) = profile_of(agent.experiment.embryos["embryo_1"]).questions
+    assert (kept.asked, kept.choices, kept.every) == ("Has it hatched?", ("yes", "no"), 5)
+    # a name it does not carry is not a question's words
+    r = client.put("/api/embryos/embryo_1/questions", json={"questions": [{"name": "is_it_lit"}]})
+    assert r.status_code == 400 and "give the words" in r.json()["detail"]
+
+
+async def test_words_never_stand_in_for_a_built_in_question(agent):
+    context = {"agent": agent}
+    said = await watch_for(
+        embryo_id="embryo_1", question="Reporter signal?", answers=["yes", "no"], context=context
+    )
+    assert "its answers are fixed" in said
+    await watch_for(embryo_id="embryo_1", question="Reporter signal?", context=context)
+    await watch_for(embryo_id="embryo_1", question="Stage", context=context)
+
+    asked = profile_of(agent.experiment.embryos["embryo_1"]).questions
+    assert [(q.name, q.custom) for q in asked] == [("stage", False), ("reporter_signal", False)]
+    # nor does an entry already on disk that was written the old way
+    shadow = questions.from_entry({"name": "stage", "asked": "Stage", "choices": ["a", "b"]})
+    assert shadow is not None and not shadow.custom
+    assert shadow.choices == questions.REGISTRY["stage"].choices
+
+
+async def test_the_door_refuses_what_it_cannot_take(agent):
+    context = {"agent": agent}
+    client = _client(agent, data)
+
+    def put(**body):
+        r = client.put("/api/embryos/embryo_1/questions", json=body)
+        return r.status_code, r.json().get("detail", "")
+
+    assert put(watch="Lit?", answers="yes") == (400, "answers must be a list of words")
+    assert put(watch=5)[0] == 400 and put(drop=5)[0] == 400
+    assert put(watch="Lit?", answers=[str(n) for n in range(13)])[0] == 400
+    assert put(watch="Lit?", answers=["yes", "n" * 61])[0] == 400
+    # two questions that would be filed under one name
+    long = "is the embryo doing the thing we talked about at length " * 2
+    assert put(watch=long + "today?")[0] == 200
+    status, why = put(watch=long + "tomorrow?")
+    assert status == 400 and "too like a question" in why
+
+    # an answer the embryo is no longer asked for is not kept as its answer
+    embryo = agent.experiment.embryos["embryo_1"]
+    embryo.answers = {"stage": {"answer": "comma"}, "lit": {"answer": "yes"}}
+    await stop_watching(embryo_id="embryo_1", question="stage", context=context)
+    assert embryo.answers == {}
+
+
+async def test_a_run_cannot_be_ended_on_an_answer_that_will_never_come(agent):
+    from gently.app.tools.timelapse_tools import add_stop_condition
+
+    embryo = agent.experiment.embryos["embryo_1"]
+    agent.timelapse_orchestrator = SimpleNamespace(_embryo_states={"embryo_1": embryo})
+    context = {"agent": agent}
+
+    async def end_on(condition):
+        return await add_stop_condition(embryo_id="embryo_1", condition=condition, context=context)
+
+    assert "has no standing question 'typo'" in await end_on("answer:typo=yes")
+    assert "Invalid stop condition" in await end_on("answer:stage=cmma")
+
+
+def test_an_old_record_is_filed_by_what_its_embryo_was_asked():
+    # "hatched" is a stage and a reporter's answer: the embryo's role says which
+    assert questions.legacy_question(["hatched"], "test") == "reporter_signal"
+    assert questions.legacy_question(["hatched"], "lineaging") == "stage"
+    assert questions.legacy_question(["lit_up"]) == "reporter_signal"
+
+
 def test_the_registries_say_what_can_be_asked(agent):
     client = _client(agent, roles)
     by_role = {r["name"]: r["questions"] for r in client.get("/api/roles").json()["roles"]}
     assert by_role == {
-        "unassigned": [],
+        "unassigned": ["stage"],
         "test": ["reporter_signal"],
         "calibration": ["stage"],
         "lineaging": ["stage"],
@@ -239,6 +330,7 @@ def test_the_sessions_page_is_told_each_question_and_what_it_answered(agent):
         "name": "reporter_signal",
         "label": "Reporter signal",
         "standing": True,
+        "paused": None,
         "active": True,
         "custom": False,
         "every": 1,

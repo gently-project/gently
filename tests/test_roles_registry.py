@@ -134,7 +134,8 @@ def test_unassigned_role_fields_unchanged():
     assert role.name == "unassigned"
     assert role.ui_color == "#999999"
     assert role.ui_icon == "circle"
-    assert role.questions == ()
+    # staged like the default: an embryo nobody gave a role is still read
+    assert role.questions == ("stage",)
     assert role.no_object_consecutive_terminal is None
 
 

@@ -27,6 +27,31 @@ def _session_with_volumes(store, sid, embryo_ids):
     return sid
 
 
+def test_an_embryos_stage_is_only_ever_the_stage_questions_answer():
+    t = TimelapseTracker()
+    t.handle_event("ACQUISITION_STARTED", {"embryo_ids": ["embryo_1"], "interval_seconds": 60})
+
+    def read(question, answer, timepoint, **more):
+        t.handle_event(
+            "DETECTOR_EVALUATED",
+            {
+                "embryo_id": "embryo_1",
+                "question": question,
+                "answer": answer,
+                "stage": answer,
+                "timepoint": timepoint,
+                **more,
+            },
+        )
+
+    read("stage", "comma", 2)
+    read("reporter_signal", "lit_up", 2)
+    read("stage", "bean", 1, late=True)
+
+    assert t.embryos["embryo_1"]["current_stage"] == "comma"
+    assert t.embryos["embryo_1"]["answers"]["reporter_signal"]["answer"] == "lit_up"
+
+
 class TestARestoredSessionReplacesTheTracker:
     def test_session_restored_clears_the_previous_run(self):
         t = TimelapseTracker()
