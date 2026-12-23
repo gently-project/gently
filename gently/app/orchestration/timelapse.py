@@ -37,7 +37,7 @@ from gently.core.imaging import (
 from gently.harness import calibration_gate
 from gently.harness.error_log import GlobalErrorLog
 from gently.harness.memory.acquisition import DEFAULT_CADENCE_S
-from gently.harness.questions import Question, reading
+from gently.harness.questions import REGISTRY, Question, reading, task_of
 from gently.harness.roles import DEFAULT_ROLE, profile_of
 from gently.harness.state import EmbryoState
 from gently.organisms import get_organism
@@ -139,6 +139,10 @@ class TimelapseOrchestrator:
         self._question_budget_usd: float | None = settings.api.question_budget_usd
         self._question_spent_usd = 0.0
         self._question_budget_announced = False
+        # Perception's task runner for the run (`_task_runner`), and what a
+        # checkpoint held of its memory until it is made.
+        self._runner: Any = None
+        self._runner_state: dict | None = None
 
         # Zero-arg callable returning the latest temperature sample dict (or None).
         # Threaded from the agent's TemperatureSampler so burst frames carry a
@@ -247,7 +251,7 @@ class TimelapseOrchestrator:
         self._active_monitoring_modes: list[Any] = []
 
         # Phase 6: calibration data from CalibrationEmbryos. Populated by
-        # ``run_calibration_pipelines()``; consumed by _answer_with_detector as
+        # ``run_calibration_pipelines()``; handed to perception by _answer as
         # detector context["calibration"].
         self._calibration_data: dict[str, Any] | None = None
 
@@ -476,7 +480,9 @@ class TimelapseOrchestrator:
             self._trace_dir.mkdir(parents=True, exist_ok=True)
             logger.info(f"Trace file storage enabled: {self._trace_dir}")
 
-        # A new run starts its spending on custom questions from nothing.
+        # A new run starts its spending on custom questions from nothing, and
+        # with a task runner of its own.
+        self._runner, self._runner_state = None, None
         self._question_spent_usd = 0.0
         self._question_budget_announced = False
         for e in self.experiment.embryos.values():
@@ -2958,6 +2964,14 @@ class TimelapseOrchestrator:
             doc = self._serialize_runtime_state()
             with open(path, "w", encoding="utf-8") as f:
                 yaml.safe_dump(doc, f, sort_keys=False, default_flow_style=False)
+            if self._runner is not None:
+                # What perception's readers remember of each embryo (stage
+                # history, each signal's debounce and arming). Beside the
+                # checkpoint and as JSON: it grows with the run, and this is
+                # written on every acquisition.
+                (sd / "perception_state.json").write_text(
+                    json.dumps(self._runner.state()), encoding="utf-8"
+                )
             logger.debug("Saved timelapse.yaml (%d embryos)", len(self._embryo_states))
             return path
         except Exception as e:
@@ -2999,6 +3013,16 @@ class TimelapseOrchestrator:
             self._apply_runtime_state(doc)
         except Exception as e:
             return f"Failed to apply state: {e}"
+        try:
+            kept = json.loads((path.parent / "perception_state.json").read_text(encoding="utf-8"))
+            if self._runner is not None:
+                self._runner.restore(kept)
+            else:
+                self._runner_state = kept
+        except FileNotFoundError:
+            pass  # a checkpoint from before the task runner
+        except Exception as e:
+            logger.warning("perception_state.json could not be read: %s", e)
 
         return (
             f"Restored timelapse state: {len(self._embryo_states)} embryos, "
@@ -3937,21 +3961,6 @@ class TimelapseOrchestrator:
     # How often to recheck embryos marked as no_object (in timepoints)
     NO_OBJECT_RECHECK_INTERVAL = 10
 
-    def _serialize_result(self, embryo_id: str, timepoint: int, result, session=None) -> dict:
-        """Serialize a perception result to a dict (shared by trace, store, and events)."""
-        data = {
-            "session_id": self._session_id,
-            "embryo_id": embryo_id,
-            "timepoint": timepoint,
-            "timestamp": datetime.now().isoformat(),
-            "predicted_stage": result.stage,
-            "reasoning": result.reasoning,
-            "raw_response": result.raw_response,
-        }
-        if session:
-            data["stability"] = session.stability
-        return data
-
     def _volume_to_b64(self, volume) -> tuple:
         """Extract View A from volume and return (view_a, image_b64) or (None, None)."""
         view_a = volume[0] if volume.ndim == 4 else volume
@@ -3980,68 +3989,259 @@ class TimelapseOrchestrator:
     ):
         """Answer the embryo's standing questions about this volume.
 
-        The one perception step: for each standing question in the embryo's
-        profile (its role's preset, then its own changes) that is due at this
-        timepoint, get a reading, record it, emit it, and run the rules on it.
-        The profile is read here, per volume, so a question added or dropped
-        mid-run takes effect on the next volume.
+        The one perception step: the standing questions in the embryo's
+        profile (its role's preset, then its own changes) that are due at this
+        timepoint are put to perception together, and each reading is
+        recorded, emitted, and run past the rules. The profile is read here,
+        per volume, so a question added or dropped mid-run takes effect on the
+        next volume.
         """
-        if not self.api_enabled:
+        if not self.api_enabled or self.claude_client is None:
             # Every question is answered by a model, and this session has none.
             if not getattr(self, "_said_no_model", False):
                 self._said_no_model = True
                 logger.info("Running without the model: no standing question is answered.")
             return
-        for index, question in enumerate(profile_of(embryo_state).questions):
+        standing = profile_of(embryo_state).questions
+        due = []
+        for question in standing:
             if not question.due(timepoint):
                 continue
-            if question.custom and self._question_budget_spent():
+            if question.metered and self._question_budget_spent():
                 self._pause_for_budget(embryo_state)
                 continue
+            if question.name == "stage" and self._skips_empty_field(embryo_state, timepoint):
+                continue
+            due.append(question)
+        if not due:
+            return
+        records = await self._answer(due, embryo_state, timepoint, volume)
+        for question, record in zip(due, records, strict=True):
             # The embryo's first question owns t{NNNN}.json; others name theirs.
-            record = await self._answer(
-                question, embryo_state, timepoint, volume, "" if index == 0 else question.name
+            self._keep_trace(embryo_id, record, "" if question is standing[0] else question.name)
+            self._take_reading(embryo_state, question, record, volume_uids)
+
+    def _task_runner(self):
+        """Perception's task runner for this run, made when first needed.
+
+        One per run. It reads every task on the run's client and model, and
+        holds what the readers remember of each embryo (the stage reader's
+        session, which is this orchestrator's perceiver's; each signal's
+        debounce and arming). A run resumed from a checkpoint gets that back.
+        """
+        if self._runner is None:
+            import anthropic
+            from gently_perception.tasks import Runner
+
+            self._runner = Runner(
+                model=settings.models.perception,
+                client=anthropic.AsyncAnthropic(api_key=self.claude_client.api_key),
+                references=getattr(self.perceiver, "references", None),
+                perceiver=self.perceiver,
+                models={
+                    # The reporter detector's second call, as it has always been made.
+                    "dopaminergic.classifier": settings.models.main,
+                    # The blank-image check is a quick check ("Quick checks" in Settings).
+                    "blank": settings.models.fast,
+                },
             )
-            if record is not None:
-                self._take_reading(embryo_state, question, record, volume_uids)
+            if self._runner_state:
+                self._runner.restore(self._runner_state)
+            self._runner_state = None
+        return self._runner
 
     async def _answer(
         self,
-        question: Question,
+        asked: list[Question],
         embryo_state: EmbryoState,
         timepoint: int,
         volume,
-        trace_as: str = "",
-    ) -> dict | None:
-        """One standing question about one volume, answered: the reading
-        (``gently.harness.questions.reading``), or None when there is nothing
-        to say (an empty field between rechecks, no model to ask).
+    ) -> list[dict]:
+        """The questions due on one volume, answered: one reading
+        (``gently.harness.questions.reading``) for each, in the order asked.
 
-        This is the only place that knows how a question gets its answer.
-        Everything after it (`_take_reading`) works from the reading alone, so
-        a different way of answering replaces the inside of this and the three
-        answerers below it, and nothing else. An answerer that raises gives a
-        reading with ``status: failed`` and no answer.
+        This is the only place that knows how a question gets its answer:
+        perception's task runner reads them all at once, and one that fails is
+        its own reading (``status`` failed, refused or skipped, and no answer)
+        and costs the others nothing. Everything after it (`_take_reading`)
+        works from the reading alone.
         """
-        if question.name == "stage":
-            answerer = self._answer_stage
-        elif question.detector:
-            answerer = self._answer_with_detector
-        else:
-            answerer = self._answer_custom
-        try:
-            return await answerer(question, embryo_state, timepoint, volume, trace_as)
-        except Exception as e:
-            logger.error(f"Perception ({question.name}) failed for {embryo_state.id}: {e}")
-            return reading(
-                question.name,
-                asked=question.asked,
-                answer=None,
-                timepoint=timepoint,
-                by="run",
-                reasoning=str(e),
-                status="failed",
+        embryo_id = embryo_state.id
+        runner = self._task_runner()
+        # An embryo's questions in its own words are tasks of this runner:
+        # brought in line with its list here, so one added, reworded or
+        # dropped mid-run (or since the checkpoint) is in step by this volume.
+        wanted = {task_of(q, embryo_id): q for q in profile_of(embryo_state).questions if q.custom}
+        for known in runner.available():
+            if not (known.custom and known.name.endswith(f"@{embryo_id}")):
+                continue
+            q = wanted.get(known.name)
+            if q and (known.description, known.levels) == (q.asked, q.choices or None):
+                del wanted[known.name]
+            else:
+                runner.drop_task(known.name)
+        for name, q in wanted.items():
+            runner.add_task(name, q.asked or "", choices=q.choices or None, label=q.label)
+
+        image_b64 = None
+        if any(q.name == "stage" for q in asked):
+            # The stage is read from the rendered projection.
+            _, image_b64 = self._volume_to_b64(volume)
+        if any(q.custom for q in asked) and self._store and self._session_id:
+            # An investigation measures in microns: the volume's own voxel size.
+            meta = await asyncio.to_thread(
+                self._store.get_volume_meta, self._session_id, embryo_id, timepoint
             )
+            voxel = (meta or {}).get("voxel_size_um")
+            if voxel and len(voxel) == 3:
+                held = runner.investigator.voxel_um
+                runner.investigator.voxel_um = tuple(
+                    float(v) if v else kept for v, kept in zip(voxel, held, strict=True)
+                )
+        try:
+            readings = await runner.read_all(
+                [task_of(q, embryo_id) for q in asked],
+                embryo_id,
+                timepoint,
+                volume=volume,
+                image_b64=image_b64,
+                timestamp=datetime.now(),
+                # Calibration params (Phase 6) get plumbed here once captured
+                # at session start; for now None.
+                context={"calibration": getattr(self, "_calibration_data", None)},
+            )
+        except Exception as e:  # the runner gives a failed reading rather than raise
+            logger.error(f"Perception failed for {embryo_id}: {e}")
+            return [
+                reading(
+                    q.name,
+                    asked=q.asked,
+                    answer=None,
+                    timepoint=timepoint,
+                    by="run",
+                    reasoning=str(e),
+                    status="failed",
+                )
+                for q in asked
+            ]
+        return [self._reading_of(q, r) for q, r in zip(asked, readings, strict=True)]
+
+    def _reading_of(self, question: Question, read) -> dict:
+        """A ``gently_perception.tasks.Reading`` as the reading gently keeps.
+        The one place the two shapes meet."""
+        details = dict(read.details)
+        answer, stable = read.answer, None
+        trace = {**read.trace, "error": read.error}
+        if read.status != "ok":
+            logger.warning(
+                "[%s] T%d: %s was not answered (%s): %s",
+                read.embryo_id,
+                read.timepoint,
+                question.name,
+                read.status,
+                read.error,
+            )
+        elif question.name == "stage":
+            session = self.perceiver.get_session(read.embryo_id) if self.perceiver else None
+            if session:
+                # The classifier's own count of readings in a row at this stage.
+                details["stability"] = stable = session.stability
+                summary = session.summary()
+                if summary.get("temporal"):
+                    from dataclasses import asdict
+
+                    details["temporal_analysis"] = asdict(summary["temporal"])
+        elif question.answer_of is not None:
+            # The organism's wording of what the detector found. It is this the
+            # rules have always matched (`lit_up`), so it stays the answer; the
+            # level perception's task stands by is beside the findings.
+            details["has_hatched"] = bool(details.get("has_hatched"))
+            details["task_answer"] = read.answer
+            answer = question.answer_of(details)
+            trace["description"] = details.get("description")
+        if question.detector:
+            trace["detector"] = question.detector
+        if read.fired is not None:
+            # An onset task's own debounce and arming, and what it says should
+            # follow. Carried for whoever reads the record: the run acts on its
+            # rules (`confirm_timepoints`), never on these.
+            details.update(fired=read.fired, armed=read.armed, action=read.action)
+        logger.info(
+            "[%s] T%d: %s=%s ($%s)",
+            read.embryo_id,
+            read.timepoint,
+            question.name,
+            answer,
+            read.trace.get("cost_usd"),
+        )
+        return reading(
+            question.name,
+            asked=question.asked,
+            answer=answer if read.status == "ok" else None,
+            timepoint=read.timepoint,
+            by="run",
+            reasoning=read.reasoning or read.error or "",
+            evidence=read.evidence,
+            # The model's own statement, kept for audit and read by nothing.
+            stated_confidence=read.stated_confidence,
+            details=details,
+            looks=read.looks,
+            trace=trace,
+            status=read.status,
+            stable_for=stable,
+        )
+
+    def _keep_trace(self, embryo_id: str, record: dict, trace_as: str) -> None:
+        """The stage's and a detector's readings are also kept as trace files
+        (t{NNNN}.json), where chat about a timepoint looks for them, and the
+        stage's as a row of predictions.jsonl: that file is the stage
+        question's, and only its."""
+        question, timepoint = record["question"], record["timepoint"]
+        known = REGISTRY.get(question)
+        if record["status"] != "ok" or not (question == "stage" or (known and known.detector)):
+            return
+        details = record["details"]
+        data: dict[str, Any] = {
+            "session_id": self._session_id,
+            "embryo_id": embryo_id,
+            "timepoint": timepoint,
+            "timestamp": record["asked_at"],
+            "reasoning": record["reasoning"],
+            "trace": record["trace"],
+        }
+        if question == "stage":
+            data["predicted_stage"] = record["answer"]
+            if "stability" in details:
+                data["stability"] = details["stability"]
+        else:
+            data.update(
+                detector=record["trace"].get("detector"),
+                findings=details,
+                elapsed_ms=float(record["trace"].get("latency_s") or 0) * 1000,
+                error=record["trace"].get("error"),
+            )
+        if self._trace_dir:
+            try:
+                self._write_trace_file(embryo_id, timepoint, data, trace_as)
+            except Exception as e:
+                logger.warning(f"Failed to write trace file: {e}")
+        if not (self._store and self._session_id):
+            return
+        try:
+            if question != "stage":
+                self._store.put_trace(self._session_id, embryo_id, timepoint, data, trace_as)
+            elif self._perception_run_id:
+                self._store.store_prediction(
+                    run_id=self._perception_run_id,
+                    session_id=self._session_id,
+                    embryo_id=embryo_id,
+                    timepoint=timepoint,
+                    predicted_stage=record["answer"],
+                    reasoning=record["reasoning"],
+                    trace_data=data,
+                )
+        except Exception as e:
+            logger.warning(f"Failed to store {question} reading: {e}")
 
     def _take_reading(
         self,
@@ -4055,7 +4255,7 @@ class TimelapseOrchestrator:
         it is emitted, and the rules are run on it.
 
         Storage has one rule. The stage question's readings are the rows of
-        predictions.jsonl (written by its answerer, with the trace); every
+        predictions.jsonl (written by _keep_trace, with the trace); every
         other reading goes to investigations.jsonl.
 
         A failed reading is recorded and goes no further: it is nobody's
@@ -4073,7 +4273,7 @@ class TimelapseOrchestrator:
                 self._store.append_investigation(self._session_id, embryo_id, kept)
             except Exception as e:
                 logger.warning(f"Failed to store reading: {e}")
-        if question.custom:
+        if question.metered:
             # Spent whether or not it gave an answer.
             self._question_spent_usd += float(trace.get("cost_usd") or 0.0)
         if record.get("status", "ok") != "ok":
@@ -4248,268 +4448,37 @@ class TimelapseOrchestrator:
         except Exception:
             pass
 
-    async def _answer_custom(
-        self,
-        question: Question,
-        embryo_state: EmbryoState,
-        timepoint: int,
-        volume,
-        trace_as: str,
-    ) -> dict | None:
-        """A question in someone's own words, put to perception's investigator
-        with the last few volumes: a model call, whose cost is in the reading's
-        trace."""
+    def _skips_empty_field(self, embryo_state: EmbryoState, timepoint: int) -> bool:
+        """Whether the stage question is left unasked on this volume: an
+        embryo whose field was empty is only rechecked every
+        NO_OBJECT_RECHECK_INTERVAL timepoints. The skip is said on the bus."""
         embryo_id = embryo_state.id
-        if self.claude_client is None or not (self._store and self._session_id):
-            logger.debug("No model or session: '%s' not asked of %s", question.name, embryo_id)
-            return None
-        from gently_perception.investigator import OPEN_SYSTEM
-        from gently_perception.investigator import Question as Asked
-
-        from gently.app.tools.perception_tools import _investigator, investigate, reading_of
-
-        result, _ = await investigate(
-            _investigator(self),
-            self._store,
-            self._session_id,
-            embryo_id,
-            Asked(
-                name=question.name,
-                system=OPEN_SYSTEM,
-                ask=question.asked or "",
-                choices=question.choices or None,
-            ),
-            timepoint,
-            live=self.perceiver,
-            volume=volume,
+        if embryo_state.no_object_since_timepoint is None:
+            return False
+        timepoints_since = timepoint - embryo_state.no_object_since_timepoint
+        if timepoints_since % self.NO_OBJECT_RECHECK_INTERVAL == 0:
+            logger.info(f"Rechecking no_object embryo {embryo_id} at t={timepoint}")
+            return False
+        next_recheck = embryo_state.no_object_since_timepoint + (
+            (timepoints_since // self.NO_OBJECT_RECHECK_INTERVAL + 1)
+            * self.NO_OBJECT_RECHECK_INTERVAL
         )
-        logger.info(
-            "[%s] T%d: %s=%s ($%s)",
-            embryo_id,
-            timepoint,
-            question.name,
-            result.answer,
-            result.trace.get("cost_usd"),
-        )
-        return reading_of(
-            result, timepoint, question=question.name, asked=question.asked or "", by="run"
-        )
-
-    async def _answer_with_detector(
-        self,
-        question: Question,
-        embryo_state: EmbryoState,
-        timepoint: int,
-        volume,
-        trace_as: str,
-    ) -> dict | None:
-        """A built-in question answered by a gently_perception detector (the
-        reporter question, by DopaminergicSignalDetector)."""
-        from gently_perception.detectors import get_detector
-
-        embryo_id = embryo_state.id
-        detector_name = question.detector
-        assert detector_name is not None and question.answer_of is not None
-        detector = get_detector(
-            detector_name,
-            claude_client=self.claude_client,
-            perceiver=self.perceiver,
-            fast_model=settings.models.fast,
-            perceiver_model=settings.models.perception,
-            classifier_model=settings.models.main,
-        )
-        if detector is None:
-            logger.warning(
-                "Unknown detector '%s' for embryo %s — skipping detection",
-                detector_name,
-                embryo_id,
-            )
-            return None
-
-        # Build context. Calibration params (Phase 6) get plumbed here once
-        # captured at session start — for now pass None.
-        context = {
-            "embryo_id": embryo_id,
-            "timepoint": timepoint,
-            "claude": self.claude_client,
-            "perceiver": self.perceiver,
-            "calibration": getattr(self, "_calibration_data", None),
-        }
-        result = await detector.run(volume, context)
-
-        findings = dict(result.findings or {})
-        findings["has_hatched"] = bool(findings.get("has_hatched"))
-
-        # Persist trace JSON
-        trace_data = {
-            "session_id": self._session_id,
-            "embryo_id": embryo_id,
-            "timepoint": timepoint,
-            "timestamp": result.timestamp.isoformat(),
-            "detector": detector_name,
-            "findings": result.findings or {},
-            "reasoning": result.reasoning,
-            "raw_response": result.raw_response,
-            "elapsed_ms": result.elapsed_ms,
-            "error": result.error,
-        }
-        if self._trace_dir:
-            try:
-                self._write_trace_file(embryo_id, timepoint, trace_data, trace_as)
-            except Exception as e:
-                logger.warning(f"Failed to write trace file: {e}")
-        if self._store and self._session_id:
-            try:
-                self._store.put_trace(self._session_id, embryo_id, timepoint, trace_data, trace_as)
-            except Exception as e:
-                logger.warning(f"Failed to store trace: {e}")
-
-        # For the two-stage dopaminergic detector, ``result.raw_response``
-        # is a dict containing the perceiver's prose. It travels as
-        # ``description`` so the reasoning panel can show it alongside the
-        # classifier's one-line reasoning. Older single-call detectors give
-        # ``raw_response`` as a string — ignored then.
-        description = None
-        if isinstance(result.raw_response, dict):
-            description = result.raw_response.get("description")
-
-        logger.info(
-            "[%s] T%d: detector=%s intensity=%s structure=%s hatched=%s",
-            embryo_id,
-            timepoint,
-            detector_name,
-            findings.get("intensity_level"),
-            findings.get("structure_quality"),
-            findings["has_hatched"],
-        )
-        # The answer the findings amount to. It is the reading's answer in
-        # investigations.jsonl, never a row of predictions.jsonl: a signal is
-        # not a stage.
-        return reading(
-            question.name,
-            answer=question.answer_of(findings),
-            timepoint=timepoint,
-            by="run",
-            reasoning=result.reasoning or "",
-            # The detector's own statement, kept for audit and read by nothing.
-            stated_confidence=getattr(result, "confidence", None),
-            details=findings,
-            trace={
-                "detector": detector_name,
-                "elapsed_ms": result.elapsed_ms,
-                "error": result.error,
-                "description": description,
+        self._emit_event(
+            EventType.DETECTOR_EVALUATED,
+            {
+                "embryo_id": embryo_id,
+                "timepoint": timepoint,
+                "detector_name": "perception",
+                "stage": "no_object",
+                "question": "stage",
+                "by": "run",
+                "reasoning": (
+                    f"Skipped (empty field). Rechecking in {next_recheck - timepoint} timepoints."
+                ),
+                "skipped": True,
             },
         )
-
-    async def _answer_stage(
-        self,
-        question: Question,
-        embryo_state: EmbryoState,
-        timepoint: int,
-        volume,
-        trace_as: str,
-    ) -> dict | None:
-        """The stage question, answered by the stage classifier
-        (``self.perceiver``). The empty-field skip and the periodic recheck
-        are this question's alone."""
-        embryo_id = embryo_state.id
-        # Skip perception for no_object embryos (except periodic rechecks)
-        if embryo_state.no_object_since_timepoint is not None:
-            timepoints_since = timepoint - embryo_state.no_object_since_timepoint
-            if timepoints_since % self.NO_OBJECT_RECHECK_INTERVAL != 0:
-                next_recheck = embryo_state.no_object_since_timepoint + (
-                    (timepoints_since // self.NO_OBJECT_RECHECK_INTERVAL + 1)
-                    * self.NO_OBJECT_RECHECK_INTERVAL
-                )
-                self._emit_event(
-                    EventType.DETECTOR_EVALUATED,
-                    {
-                        "embryo_id": embryo_id,
-                        "timepoint": timepoint,
-                        "detector_name": "perception",
-                        "stage": "no_object",
-                        "question": "stage",
-                        "by": "run",
-                        "reasoning": (
-                            f"Skipped (empty field). Rechecking in"
-                            f" {next_recheck - timepoint} timepoints."
-                        ),
-                        "skipped": True,
-                    },
-                )
-                return None
-            else:
-                logger.info(f"Rechecking no_object embryo {embryo_id} at t={timepoint}")
-
-        # Volume → projection → base64
-        view_a, image_b64 = self._volume_to_b64(volume)
-        if view_a is None:
-            return None
-
-        # Run perception via gently_perception.Perceiver
-        result = await self.perceiver(
-            embryo_id=embryo_id,
-            timepoint=timepoint,
-            image_b64=image_b64,
-            timestamp=datetime.now(),
-            # The stage reading in use is made from the image. A perceiver
-            # that measures (gently_perception.AgenticPerceiver) needs this.
-            volume=volume,
-        )
-
-        # Get session for temporal context
-        session = self.perceiver.get_session(embryo_id)
-
-        # Serialize result once, reuse for trace file and store
-        result_data = self._serialize_result(embryo_id, timepoint, result, session)
-
-        # Persist trace to JSON file
-        if self._trace_dir:
-            try:
-                self._write_trace_file(embryo_id, timepoint, result_data, trace_as)
-            except Exception as e:
-                logger.warning(f"Failed to write trace file: {e}")
-
-        # Persist prediction to FileStore: predictions.jsonl is the stage
-        # question's, and only its.
-        if self._store and self._perception_run_id and self._session_id:
-            try:
-                self._store.store_prediction(
-                    run_id=self._perception_run_id,
-                    session_id=self._session_id,
-                    embryo_id=embryo_id,
-                    timepoint=timepoint,
-                    predicted_stage=result.stage,
-                    reasoning=result.reasoning,
-                    trace_data=result_data,
-                )
-            except Exception as e:
-                logger.warning(f"Failed to store prediction: {e}")
-
-        details: dict[str, Any] = {}
-        if session:
-            details["stability"] = session.stability
-            summary = session.summary()
-            if summary.get("temporal"):
-                from dataclasses import asdict
-
-                details["temporal_analysis"] = asdict(summary["temporal"])
-
-        logger.info(
-            f"[{embryo_id}] T{timepoint}: stage={result.stage}, "
-            f"stability={session.stability if session else '?'}"
-        )
-        return reading(
-            "stage",
-            answer=result.stage,
-            timepoint=timepoint,
-            by="run",
-            reasoning=result.reasoning or "",
-            details=details,
-            # The classifier's own count of readings in a row at this stage.
-            stable_for=session.stability if session else None,
-        )
+        return True
 
     def _write_trace_file(
         self, embryo_id: str, timepoint: int, trace_data: dict, question: str = ""

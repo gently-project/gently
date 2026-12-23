@@ -1117,9 +1117,12 @@ def create_router(server) -> APIRouter:
                 except Exception:
                     budget = float(base)
             e["dose_budget_ms"] = budget
+            from gently.harness import questions as _questions
+
             if (state.get("question_budget") or {}).get("spent"):
                 for q in e.get("questions") or []:
-                    if q.get("custom") and q.get("active"):
+                    known = _questions.REGISTRY.get(q.get("name") or "")
+                    if (q.get("custom") or (known and known.metered)) and q.get("active"):
                         q["paused"] = "budget"
 
     def _removed(store, sid: str) -> list[dict]:

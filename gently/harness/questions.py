@@ -7,10 +7,12 @@ on every volume of an embryo (or every Nth). The embryo's standing questions
 come from its role's preset and its own additions and removals; `profile_of`
 in ``roles.py`` resolves them.
 
-This module holds the mechanism: the registry of named questions, the record
-shape, and the one door through which an embryo's standing questions change.
-What a question means for an organism is declared by the organism
-(``gently/organisms/celegans/questions.py``) and registered here.
+This module holds the mechanism: the named questions, the record shape, and
+the one door through which an embryo's standing questions change. The named
+questions are perception's tasks (``gently_perception.tasks.available()``):
+perception says what it can be asked, and its task runner answers. An organism
+(``gently/organisms/celegans/questions.py``) adds only what a task is called
+here and how its answer is worded.
 
 A reading carries no confidence to act on. A vision model's statement of its
 own confidence is not a measurement: it is kept on disk as
@@ -25,6 +27,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
+
+from gently_perception import tasks as perception_tasks
 
 # A custom question is a model call on every volume it is due on.
 MAX_CUSTOM_PER_EMBRYO = 4
@@ -46,10 +50,15 @@ class Question:
     asked: str | None = None
     # Answered on every Nth timepoint.
     every: int = 1
-    # Built-in questions answered by a gently_perception detector name it here,
-    # with how its findings become the answer.
+    # The detector that reads a built-in question, where perception reads it
+    # with one: the name its events and rules (`trigger_detector`) go by.
     detector: str | None = None
+    # How the organism words the answer, from the reading's details. Without
+    # it the answer is perception's own.
     answer_of: Callable[[dict], str] | None = None
+    # What perception says a reading costs: "low", "medium" or "high". A
+    # question in someone's own words is an investigation, which is "high".
+    cost: str = "high"
     # The image the question is read from. Every question reads the embryo's
     # volume today; "brightfield" is reserved for staging from the overview.
     source: str = "volume"
@@ -57,6 +66,12 @@ class Question:
     @property
     def custom(self) -> bool:
         return self.asked is not None
+
+    @property
+    def metered(self) -> bool:
+        """Paid for from the run's budget for questions (an investigation on
+        every volume). The stage and the detectors are not."""
+        return self.cost == "high"
 
     def due(self, timepoint: int) -> bool:
         return timepoint % max(1, self.every) == 0
@@ -79,20 +94,46 @@ class Question:
             "custom": self.custom,
             "every": self.every,
             "source": self.source,
+            "cost": self.cost,
         }
 
 
-REGISTRY: dict[str, Question] = {
-    "stage": Question(
-        name="stage",
-        label="Stage",
-        description="The developmental stage, read by the stage classifier.",
-    ),
-}
+# The one place a question's name here differs from the perception task that
+# answers it. Rules, checkpoints and embryo.yaml say `reporter_signal`.
+TASK_OF = {"reporter_signal": "dopaminergic"}
+
+
+def task_of(question: Question, embryo_id: str) -> str:
+    """The perception task that answers a question. A question in someone's
+    own words is a task of its embryo's alone: two embryos may file different
+    words under one name."""
+    if question.custom:
+        return f"{question.name}@{embryo_id}"
+    return TASK_OF.get(question.name, question.name)
+
+
+def _from_perception() -> dict[str, Question]:
+    """Perception's tasks, as the questions that can stand on an embryo."""
+    named = {task: name for name, task in TASK_OF.items()}
+    return {
+        named.get(t.name, t.name): Question(
+            name=named.get(t.name, t.name),
+            label=t.label,
+            description=t.description,
+            choices=tuple(t.levels or ()),
+            detector=perception_tasks.DETECTORS.get(t.name),
+            source=t.source,
+            cost=t.cost,
+        )
+        for t in perception_tasks.available()
+    }
+
+
+REGISTRY: dict[str, Question] = _from_perception()
 
 
 def register(question: Question) -> Question:
-    """Add (or replace) a named standing question. Organisms call this."""
+    """Replace a named question with the organism's wording of it."""
     REGISTRY[question.name] = question
     return question
 

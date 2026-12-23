@@ -267,8 +267,17 @@ def test_the_registries_say_what_can_be_asked(agent):
         "lineaging": ["stage"],
     }
     listed = {q["name"]: q for q in client.get("/api/questions").json()["questions"]}
-    assert set(listed) >= {"stage", "reporter_signal"}
-    assert set(listed["reporter_signal"]) == {"name", "label", "description", "choices", "source"}
+    # perception's tasks, under the names they go by here
+    assert set(listed) == {"stage", "reporter_signal", "blank", "blank_cause"}
+    assert set(listed["reporter_signal"]) == {
+        "name",
+        "label",
+        "description",
+        "choices",
+        "source",
+        "cost",
+    }
+    assert (listed["blank"]["cost"], listed["blank_cause"]["cost"]) == ("low", "high")
     assert listed["reporter_signal"]["choices"][:3] == ["no_signal", "weak_signal", "lit_up"]
     assert listed["stage"]["source"] == "volume" and "comma" in listed["stage"]["choices"]
 
@@ -331,6 +340,7 @@ def test_the_sessions_page_is_told_each_question_and_what_it_answered(agent):
         "label": "Reporter signal",
         "standing": True,
         "paused": None,
+        "cost": "medium",
         "active": True,
         "custom": False,
         "every": 1,

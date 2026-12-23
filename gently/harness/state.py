@@ -795,7 +795,7 @@ class EmbryoState:
             held = self.answers.get(q.name)
             cadence = f" every {q.every}" if q.every > 1 else ""
             last = f"={held['answer']} x{held.get('stable_for', 1)}" if held else ""
-            paused = " (paused: budget spent)" if q.custom and self.questions_paused else ""
+            paused = " (paused: budget spent)" if q.metered and self.questions_paused else ""
             watched.append(f"{q.name}{cadence}{last}{paused}")
         status_parts.append("watching " + (", ".join(watched) if watched else "nothing"))
 
@@ -913,7 +913,7 @@ class EmbryoState:
             "role": self.role,
             "profile": dict(self.profile),
             "questions": [
-                {**q.public(), "paused": self.questions_paused if q.custom else None}
+                {**q.public(), "paused": self.questions_paused if q.metered else None}
                 for q in profile_of(self).questions
             ],
             "answers": {k: dict(v) for k, v in self.answers.items()},

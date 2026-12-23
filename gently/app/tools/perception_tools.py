@@ -28,14 +28,14 @@ HISTORY = 6
 
 
 def _investigator(holder: Any) -> Any:
-    """The holder's investigating perceiver, made when first asked for. The
-    holder is the agent (`.claude`) or the run's orchestrator (`.claude_client`)."""
+    """The agent's investigating perceiver, made when first asked for. (A run's
+    standing questions go through its own task runner, not this.)"""
     held = getattr(holder, "_investigator", None)
     if held is None:
         import anthropic
         from gently_perception import AgenticPerceiver
 
-        claude = getattr(holder, "claude", None) or holder.claude_client
+        claude = holder.claude
         held = AgenticPerceiver(
             model=settings.models.perception,
             max_looks=6,
@@ -55,28 +55,20 @@ async def investigate(
     timepoint: int | None = None,
     *,
     live: Any = None,
-    volume: Any = None,
 ) -> tuple[Any, int]:
     """Put `question` (words, a `gently_perception.Question`, or None for "why
     is the frame blank") to `perception` about one embryo's stored volumes.
     Returns the `Investigation` and the timepoint it was asked about. Records
     nothing: the caller knows who asked.
 
-    `volume` is the asked-about timepoint's volume when the caller holds it,
-    which saves reading it back; `live` is the run's stage perceiver, whose
-    stage history the question then stands on.
+    `live` is the run's stage perceiver, whose stage history the question
+    then stands on.
 
     Raises ValueError when there is nothing stored to look at.
     """
     held = getattr(perception, "_frames", {}).get(embryo_id, {})
-    if volume is not None and timepoint is not None:
-        # The run's path, once per question per volume: what perception holds
-        # and the volume in hand. Listing the embryo's volumes parses every
-        # sidecar on disk, which grows with the run.
-        timepoints = sorted({*held, timepoint})
-    else:
-        listed = await asyncio.to_thread(store.list_volumes, session_id, embryo_id)
-        timepoints = sorted({v["timepoint"] for v in listed})
+    listed = await asyncio.to_thread(store.list_volumes, session_id, embryo_id)
+    timepoints = sorted({v["timepoint"] for v in listed})
     if not timepoints:
         raise ValueError(f"no volumes are stored for {embryo_id} in this session")
     at = timepoints[-1] if timepoint is None else timepoint
@@ -94,14 +86,12 @@ async def investigate(
         )
 
     def take_in(t: int) -> None:
-        got = volume if (t == at and volume is not None) else None
-        if got is None:
-            got = store.get_volume(session_id, embryo_id, t)
+        got = store.get_volume(session_id, embryo_id, t)
         if got is not None:
             perception.observe(embryo_id, t, volume=got)
 
-    # A standing question comes back every volume: what perception already
-    # holds of the earlier timepoints is not read from disk again. The one
+    # What perception already holds of the earlier timepoints is not read
+    # from disk again. The one
     # asked about is taken in last, so it is the volume the tools measure.
     for t in [t for t in timepoints if t <= at][-HISTORY:]:
         if t == at or t not in held:
