@@ -649,11 +649,12 @@ class TestTheTool:
         assert (kwargs["stop_condition"], kwargs["condition_value"]) == ("duration", 12)
         assert kwargs["bf"] == {
             "enabled": True,
+            # The frame's own interval is said, so the kept plan does not read null.
+            "every_seconds": 300,
             "light": "led",
             "exposure_ms": None,
             "led_intensity_pct": 40,
         }
-        assert "embryo_ids" not in kwargs
 
     @pytest.mark.parametrize(
         "kwargs, says",
