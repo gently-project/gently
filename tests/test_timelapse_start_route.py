@@ -35,6 +35,12 @@ def _app(orchestrator=None):
     """
     server = MagicMock()
     server.agent_bridge.agent.timelapse_orchestrator = orchestrator
+    # A start names the embryos it images, so the roster has one, fitted.
+    server.agent_bridge.agent.experiment.embryos = {
+        "embryo_1": MagicMock(
+            id="embryo_1", should_skip=False, calibration={"slope_um_per_deg": 50.0}
+        )
+    }
     # Satisfy other routes that call _resolve_client() or store
     server.agent_bridge.agent.client = MagicMock()
     # The start route sets the run's laser preset on the controller when the
@@ -466,6 +472,12 @@ def _app_with_client(orch, set_laser_config):
 
     server = MagicMock()
     server.agent_bridge.agent.timelapse_orchestrator = orch
+    # A start names the embryos it images, so the roster has one, fitted.
+    server.agent_bridge.agent.experiment.embryos = {
+        "embryo_1": MagicMock(
+            id="embryo_1", should_skip=False, calibration={"slope_um_per_deg": 50.0}
+        )
+    }
     server.agent_bridge.agent.client = MagicMock()
     server.agent_bridge.agent.client.set_laser_config = set_laser_config
     server.agent_bridge.agent.lightsheet_monitor = None

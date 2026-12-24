@@ -195,6 +195,12 @@ def test_a_light_that_will_not_go_off_is_an_error_not_a_whisper(store, caplog):
 def _app(orch):
     server = MagicMock()
     server.agent_bridge.agent.timelapse_orchestrator = orch
+    # A start names the embryos it images, so the roster has one, fitted.
+    server.agent_bridge.agent.experiment.embryos = {
+        "embryo_1": MagicMock(
+            id="embryo_1", should_skip=False, calibration={"slope_um_per_deg": 50.0}
+        )
+    }
     server.agent_bridge.agent.client.set_laser_config = AsyncMock(return_value={"success": True})
     app = FastAPI()
     app.include_router(create_router(server))

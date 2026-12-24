@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gently.app.orchestration.timelapse import RunRefused, TimelapseOrchestrator
-from gently.app.tools.timelapse_tools import start_adaptive_timelapse
+from gently.app.tools.timelapse_tools import start_adaptive_timelapse, start_brightfield_timelapse
 from gently.core.file_store import FileStore
 from gently.harness.memory.file_store import FileContextStore
 from gently.harness.state import ExperimentState
@@ -158,6 +158,33 @@ class TestTheAgentStartsARunTheSameWay:
         assert tactic["kind"] == "standing_timelapse" and tactic["source"] == "agent"
         assert tactic["state"] == "active"
         assert agent.timelapse_orchestrator._operate_tactic_ids == [tactic["id"]]
+
+    @pytest.mark.parametrize("fits", [(True, True), ()])
+    def test_a_brightfield_run_is_kept_too_with_embryos_or_none(self, tmp_path, fits):
+        """The dose runs were started with this tool, which called the
+        orchestrator itself: three nights with no acquisition.yaml and no
+        tactic on the pane."""
+        agent = _agent(tmp_path, _experiment(fits))
+
+        async def go():
+            said = await start_brightfield_timelapse(
+                interval_seconds=60, stop_condition="duration", condition_value=16,
+                led_intensity_pct=10, context={"agent": agent, "client": agent.client},
+            )  # fmt: skip
+            await agent.timelapse_orchestrator.stop("test done")
+            return said
+
+        said = _run(go())
+        assert said.startswith("Started brightfield timelapse"), said
+        kept = agent.store.get_acquisition_plan("s1")
+        assert kept["volumes"] is False and kept["cadence_s"] == 60
+        assert (kept["stop_condition"], kept["condition_value"]) == ("duration", 16)
+        assert kept["bf"]["led_intensity_pct"] == 10 and kept["bf"]["every_seconds"] == 60
+        (tactic,) = agent.context_store.get_operation_plan("s1")["tactics"]
+        assert tactic["name"] == "Brightfield timelapse" and tactic["source"] == "agent"
+        assert agent.timelapse_orchestrator._operate_tactic_ids == [tactic["id"]]
+        # No laser preset is set for it: the only word to the lasers is the run's own "off".
+        assert {c.args[0] for c in agent.client.set_laser_config.await_args_list} <= {"ALL OFF"}
 
     def test_a_skipped_embryo_is_left_out_as_it_always_was(self, tmp_path):
         experiment = _experiment((True, False))

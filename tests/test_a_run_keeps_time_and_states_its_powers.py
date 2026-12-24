@@ -111,10 +111,15 @@ def test_a_run_is_not_started_on_a_power_nobody_chose():
     # At or under the limit it starts, and that power is then held for the run.
     orch = _run({561: limit})
     assert asyncio.run(orch.left_high_by_hand("488 and 561", [unset])) is None
-    # The page's start asks before a volume is taken.
+    # The page's start goes through the one door, which asks before a volume
+    # is taken (tests/test_a_run_does_not_start_past_its_gates.py).
     route = (REPO / "gently/ui/web/routes/data.py").read_text(encoding="utf-8")
     start = route[route.index("    async def timelapse_start(") :]
-    assert start.index('"left_high_by_hand"') < start.index("await orchestrator.start(")
+    start = start[: start.index("def _resolve_orch_and_agent")]
+    assert "await start_run_as_tactic(" in start and "orchestrator.start(" not in start
+    door = (REPO / "gently/app/orchestration/timelapse.py").read_text(encoding="utf-8")
+    door = door[door.index("    async def start(") :]
+    assert door.index("await self.left_high_by_hand(") < door.index("self._embryo_states = {}")
 
 
 def test_utc_is_read_from_the_clock_or_the_instrument_not_worked_back(tmp_path):

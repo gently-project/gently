@@ -293,7 +293,11 @@ class TestTheScreen:
         assert "r.set_by" in _js("paramsTitle")
 
     def test_the_pane_writes_through_the_same_door(self):
+        # The start hands its plan to the tactic executor as the operator's,
+        # and the executor writes it through the door.
         start = DATA[DATA.index('"/api/devices/timelapse/start"') :]
-        start = start[: start.index("# --- Start timelapse")]
-        assert "experiment.set_params(" in start and 'by="operator"' in start
+        start = start[: start.index("def _resolve_orch_and_agent")]
+        assert "start_run_as_tactic(" in start and 'by="operator"' in start
         assert "emb.num_slices =" not in start and "emb.exposure_ms =" not in start
+        executor = (WEB.parents[1] / "app/orchestration/tactic_executor.py").read_text("utf-8")
+        assert "set_params(eid, changes, by=by, reason=reason)" in executor

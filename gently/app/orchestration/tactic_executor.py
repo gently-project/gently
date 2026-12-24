@@ -52,6 +52,10 @@ def embryo_changes(structure: dict) -> dict:
     return changes
 
 
+# Why an embryo's setting changed, by who started the run.
+_REASONS = {"tactic": "run from a saved tactic", "operator": "Start on the Acquisition pane"}
+
+
 async def _apply_plan_settings(
     agent, structure: dict, embryo_ids: list[str], by: str = "tactic"
 ) -> None:
@@ -59,9 +63,18 @@ async def _apply_plan_settings(
 
     Slices and exposure are per-embryo settings the orchestrator reads off the
     EmbryoState; the laser preset is set on the controller once for the run.
-    Mirrors what the Operate start route does, so a plan runs the same from
-    the pane, from the library and from the agent.
+    The Operate start route, a saved tactic and the agent all come through
+    here, so a plan runs the same from each.
     """
+    # The preset first: one the controller refuses stops the start, and must
+    # not leave the plan's settings on embryos the run then never images.
+    preset = structure.get("laser_config")
+    client = getattr(agent, "client", None)
+    if preset and client is not None and hasattr(client, "set_laser_config"):
+        try:
+            await client.set_laser_config(str(preset))
+        except Exception as exc:
+            raise RuntimeError(f"laser preset {preset!r} failed: {exc}") from exc
     experiment = getattr(agent, "experiment", None)
     embryos = getattr(experiment, "embryos", None) or {}
     changes = embryo_changes(structure)
@@ -71,17 +84,11 @@ async def _apply_plan_settings(
             continue
         if set_params is not None:
             # Through the one door: recorded and announced (PANELS.md rule 8).
-            reason = "run from a saved tactic" if by == "tactic" else f"run started by the {by}"
+            reason = _REASONS.get(by, f"run started by the {by}")
             set_params(eid, changes, by=by, reason=reason)
         else:
             for name, value in changes.items():
                 setattr(embryos[eid], name, value)
-    preset = structure.get("laser_config")
-    client = getattr(agent, "client", None)
-    if preset and client is not None and hasattr(client, "set_laser_config"):
-        # Refused rather than shrugged off: a run that starts on the wrong
-        # lasers images every timepoint with them.
-        await client.set_laser_config(str(preset))
 
 
 def _keep_plan(
@@ -226,11 +233,17 @@ def close_timelapse_tactics(agent, orchestrator=None, reason: str | None = None)
 
 
 async def execute_tactic(
-    agent, tactic: dict, *, by: str = "tactic", allow_uncalibrated: bool = False
+    agent,
+    tactic: dict,
+    *,
+    by: str = "tactic",
+    allow_uncalibrated: bool = False,
+    monitoring: bool = True,
 ) -> dict:
     """Execute one tactic against the agent's orchestrator.
 
-    Returns ``{ok, kind, embryo_ids, message}``. Never raises for an unknown
+    Returns ``{ok, kind, embryo_ids, message}``; a failure also says whether
+    it was ``refused`` at the run's door. Never raises for an unknown
     kind or empty scope — it reports them in the result so callers can surface a
     clear message. Marks the tactic ``active`` in the Operation Plan on success.
 
@@ -238,6 +251,11 @@ async def execute_tactic(
     setting the plan changes. ``allow_uncalibrated`` goes to the run's start,
     which refuses an unfitted embryo otherwise; a refused start is ``ok: False``
     with the reason as the message.
+
+    ``monitoring=False`` starts a timelapse and leaves its monitoring mode to
+    the caller. A tactic's mode is turned on for every embryo in its scope;
+    the Acquisition pane turns its own on for the run's test embryos, and
+    which of the two a run gets is not this function's to change.
     """
     kind = (tactic or {}).get("kind")
     scope = (tactic or {}).get("scope")
@@ -249,7 +267,13 @@ async def execute_tactic(
         return {"ok": False, "kind": kind, "embryo_ids": [], "message": "no orchestrator"}
 
     embryo_ids = resolve_scope_embryos(scope, _roster(agent))
-    if not embryo_ids and kind not in ("oneshot", "custom", "scripted_protocol"):
+    # A brightfield run images the field, not embryos: it needs none.
+    of_the_field = kind == "standing_timelapse" and structure.get("volumes") is False
+    if (
+        not embryo_ids
+        and not of_the_field
+        and kind not in ("oneshot", "custom", "scripted_protocol")
+    ):
         return {
             "ok": False,
             "kind": kind,
@@ -315,7 +339,7 @@ async def execute_tactic(
                 except Exception:
                     logger.debug("could not link the run to tactic %s", tactic_id, exc_info=True)
             mode = structure.get("monitoring_mode")
-            if mode and mode != "idle":
+            if monitoring and mode and mode != "idle":
                 try:
                     mres = orchestrator.enable_monitoring_mode(mode, embryo_ids=embryo_ids)
                     message += " | " + str(mres)
@@ -354,8 +378,19 @@ async def execute_tactic(
                 "message": f"unknown tactic kind '{kind}'",
             }
     except Exception as exc:
-        logger.exception("tactic execution failed (kind=%s)", kind)
-        return {"ok": False, "kind": kind, "embryo_ids": embryo_ids, "message": str(exc)}
+        from gently.app.orchestration.timelapse import RunRefused
+
+        # A refusal is the door doing its work, not a failure of the rig.
+        refused = isinstance(exc, RunRefused)
+        if not refused:
+            logger.exception("tactic execution failed (kind=%s)", kind)
+        return {
+            "ok": False,
+            "kind": kind,
+            "embryo_ids": embryo_ids,
+            "message": str(exc),
+            "refused": refused,
+        }
 
     # Mark the tactic active in the Operation Plan (best-effort).
     cs = getattr(agent, "context_store", None)
@@ -370,7 +405,7 @@ async def execute_tactic(
 
 
 async def start_run_as_tactic(
-    agent, tactic: dict, *, by: str, allow_uncalibrated: bool = False
+    agent, tactic: dict, *, by: str, allow_uncalibrated: bool = False, monitoring: bool = True
 ) -> dict:
     """A run asked for in words, started the way a saved tactic is.
 
@@ -384,7 +419,9 @@ async def start_run_as_tactic(
     Returns ``execute_tactic``'s result with ``started`` (a run is going
     because of this call) and, when one was recorded, ``tactic_id``.
     """
-    result = await execute_tactic(agent, tactic, by=by, allow_uncalibrated=allow_uncalibrated)
+    result = await execute_tactic(
+        agent, tactic, by=by, allow_uncalibrated=allow_uncalibrated, monitoring=monitoring
+    )
     # "Timelapse already running" and "No embryos to image" come back ok.
     result["started"] = bool(result.get("ok")) and str(result.get("message", "")).startswith(
         "Started"
@@ -394,7 +431,13 @@ async def start_run_as_tactic(
     try:
         stored = append_tactic_to_plan(
             agent,
-            {**tactic, "state": "active", "source": by, "live": {"started": when(datetime.now())}},
+            {
+                **tactic,
+                "state": "active",
+                # Where it was started from: the pane says "operate" of itself.
+                "source": tactic.get("source") or by,
+                "live": {"started": when(datetime.now())},
+            },
         )
     except ValueError:
         logger.warning("could not put the %s's run on the plan", by, exc_info=True)

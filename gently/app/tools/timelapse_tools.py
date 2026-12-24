@@ -165,7 +165,7 @@ async def start_brightfield_timelapse(
     if err:
         return err
 
-    orchestrator, err = require_timelapse_orchestrator(agent)
+    _, err = require_timelapse_orchestrator(agent)
     if err:
         return err
 
@@ -187,22 +187,42 @@ async def start_brightfield_timelapse(
     if interval_seconds <= 0:
         return "Error: interval_seconds must be positive."
 
-    bf = {
-        "enabled": True,
-        "light": light,
-        "exposure_ms": exposure_ms,
-        "led_intensity_pct": int(led_intensity_pct) if led_intensity_pct is not None else None,
+    from gently.app.orchestration.tactic_executor import start_run_as_tactic
+
+    tactic: dict = {
+        "name": "Brightfield timelapse",
+        "kind": "standing_timelapse",
+        # The frame is of the field. Whatever embryos the session holds are
+        # the run's, and it needs none.
+        "scope": {"mode": "global"},
+        "structure": {
+            "cadence_s": interval_seconds,
+            "interval": interval_seconds,
+            "stop_condition": stop_condition,
+            "condition_value": condition_value,
+            "monitoring_mode": "idle",
+            "volumes": False,
+            "bf": {
+                "enabled": True,
+                # Said, not left to mean "the run's": the kept plan read null.
+                "every_seconds": interval_seconds,
+                "light": light,
+                "exposure_ms": exposure_ms,
+                "led_intensity_pct": int(led_intensity_pct)
+                if led_intensity_pct is not None
+                else None,
+            },
+        },
+        "rationale": "Started in conversation with the agent.",
     }
-    try:
-        return await orchestrator.start(
-            stop_condition=stop_condition,
-            base_interval_seconds=interval_seconds,
-            condition_value=condition_value,
-            bf=bf,
-            volumes=False,
-        )
-    except Exception as e:
-        return f"Error starting brightfield timelapse: {str(e)}"
+    # The path a saved tactic and the Acquisition pane start by. This tool
+    # called the orchestrator itself, and the dose runs it started kept no
+    # acquisition.yaml and showed no tactic on the Operate pane.
+    ran = await start_run_as_tactic(agent, tactic, by="agent")
+    result = str(ran.get("message") or "")
+    if not ran.get("started"):
+        return f"Not started: {result}" if not ran.get("ok") else result
+    return result
 
 
 @tool(

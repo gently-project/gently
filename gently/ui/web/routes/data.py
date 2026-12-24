@@ -11,7 +11,6 @@ import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from gently.app.orchestration.timelapse import RunRefused
 from gently.app.orchestration.timelapse_models import BfOverview
 from gently.harness import calibration_gate, embryo_removal
 from gently.ui.web.auth import require_control
@@ -3515,141 +3514,113 @@ def create_router(server) -> APIRouter:
                 detail="Timelapse orchestrator not initialised (agent not running or no session)",
             )
 
-        # Apply what the panel asked for to the embryos this run will image —
-        # the same resolution orchestrator.start uses for embryo_ids=None, so
-        # the set that gets the settings is the set that gets imaged.
-        #
-        # Only keys the caller actually SENT. The route has its own defaults
-        # (10 ms, 50 slices) for the rest of its work, and writing those onto
-        # every embryo would silently undo a per-embryo exposure set through
-        # `update_embryo_params` or the resolution tools — the agent would
-        # configure an embryo and a UI start with an untouched field would
-        # quietly reset it.
+        # The embryos the run images: the ones named, or every one not
+        # skipped, which is what orchestrator.start makes of embryo_ids=None.
+        # The plan's settings are written to these and to no others.
         experiment = _require_agent_with_experiment().experiment
-        targets = embryo_ids or [e.id for e in experiment.embryos.values() if not e.should_skip]
-        sent_exposure = payload.get("exposure_ms") is not None
-        sent_slices = raw_slices is not None
+        if isinstance(embryo_ids, str):
+            embryo_ids = [e.strip() for e in embryo_ids.split(",") if e.strip()]
+        targets = list(embryo_ids or []) or [
+            e.id for e in experiment.embryos.values() if not e.should_skip
+        ]
+        if volumes and not targets:
+            # The orchestrator's own words. It answers them in a string, and
+            # this route used to report that as a run started.
+            raise HTTPException(status_code=409, detail="No embryos to image. Add embryos first.")
         if not volumes:
-            # Slices, exposure and the laser preset are the volume's. A
-            # brightfield run must not write them onto embryos it never
-            # images, nor route a laser line on its way to not using one.
-            targets = []
+            # The laser preset is the volume's: a brightfield run does not
+            # route a laser line on its way to not using one.
             volume_geometry["laser_config"] = None
-        # The laser preset was collected into volume_geometry and never used,
-        # so choosing "488 and 561" on the pane changed nothing about the run.
-        # It is set on the controller once, before the run starts; a preset
-        # the controller refuses stops the start, because every timepoint
-        # would otherwise image with the wrong lasers.
         preset = volume_geometry.get("laser_config")
         if preset:
             client = getattr(agent, "client", None)
             if client is None or not hasattr(client, "set_laser_config"):
                 raise HTTPException(status_code=503, detail="Microscope not connected")
-            try:
-                await client.set_laser_config(str(preset))
-            except Exception as exc:
-                logger.exception("Laser preset for the run failed")
-                raise HTTPException(
-                    status_code=502, detail=f"laser preset {preset!r} failed: {exc}"
-                ) from exc
-        changes: dict = {}
-        if sent_exposure:
-            changes["exposure_ms"] = exposure_ms
-        if sent_slices:
-            changes["num_slices"] = num_slices
-        # Only the lines the plan names: an empty field on the pane is not
-        # a request to forget a power somebody set on this embryo.
-        for wavelength, pct in laser_powers.items():
-            changes[f"laser_power_{wavelength}_pct"] = pct
-        for eid in targets:
-            if eid not in experiment.embryos or not changes:
-                continue
-            # Through the one door (ExperimentState.set_params): recorded as
-            # the operator's, and announced, so the agent's next look sees it.
-            experiment.set_params(
-                eid, changes, by="operator", reason="Start on the Acquisition pane"
-            )
 
         # --- Start timelapse (RIG-DEFERRED: real acquisition) ---
-        # TODO: UI-initiated timelapses skip the agent tool's plan auto-linking;
-        #       this is intentional — the agent path wires the plan, this route does not.
-        # Only what the plan actually says goes to the orchestrator: a run
-        # without a brightfield channel calls start() exactly as it always has.
-        start_kwargs: dict = {
-            "embryo_ids": embryo_ids,
-            "stop_condition": stop_condition,
-            "base_interval_seconds": interval_seconds,
-            "condition_value": condition_value,
-        }
-        if bf_cfg is not None:
-            start_kwargs["bf"] = bf_cfg
-        if stop_overrides:
-            start_kwargs["stop_conditions"] = stop_overrides
-        if not volumes:
-            start_kwargs["volumes"] = False
-        if preset:
-            # Set on the controller above, and carried by the run: every
-            # volume routes its own lines, so without this the preset chosen
-            # on the pane lasted until the first volume.
-            start_kwargs["laser_config"] = str(preset)
-        # Which imaging paths a round takes; absent is a run on A, as ever.
-        sides = payload.get("sides")
-        if isinstance(sides, list) and sides and volumes:
-            start_kwargs["sides"] = [str(x) for x in sides]
-        # A line this run turns on, at a power nobody chose for it: refused
-        # here, with the line named, before a volume is taken on it.
-        check = getattr(orchestrator, "left_high_by_hand", None)
-        if volumes and agent is not None and callable(check):
-            chosen = [
-                emb
-                for eid, emb in agent.experiment.embryos.items()
-                if not embryo_ids or eid in embryo_ids
-            ]
-            high = check(str(preset) if preset else None, chosen)
-            if inspect.isawaitable(high):
-                high = await high
-            if isinstance(high, str) and high:
-                raise HTTPException(status_code=409, detail=high)
-        if payload.get("allow_uncalibrated"):
-            start_kwargs["allow_uncalibrated"] = True
-        try:
-            result = await orchestrator.start(**start_kwargs)
-        except RunRefused as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except Exception as exc:
-            logger.exception("Timelapse start failed")
-            raise HTTPException(status_code=502, detail=f"timelapse start failed: {exc}") from exc
+        # The plan, said once. This structure is what the run is started
+        # with, what the session keeps as acquisition.yaml and what stands on
+        # the Operation Plan, and the tactic executor is what does all three:
+        # the path a saved tactic and the agent start a run by. This route
+        # used to build the structure by hand for each, and they drifted (the
+        # tactic had no slices, no exposure and no sides).
+        #
+        # Only keys the caller actually SENT are in it. The route has its own
+        # defaults (10 ms, 50 slices) for the rest of its work, and writing
+        # those onto every embryo would silently undo a per-embryo exposure
+        # set through `update_embryo_params` or the resolution tools.
+        from gently.app.orchestration.tactic_executor import (
+            append_tactic_to_plan,
+            start_run_as_tactic,
+        )
+        from gently.harness.memory.acquisition import structure_from_payload
 
-        # The plan, kept with the session. Until now the pane's plan lived in
-        # the form and nowhere else, so a resumed session came back with the
-        # defaults — "i do not have all the acquisition configuration
-        # restoration". Best-effort; the run is already going.
-        if not (isinstance(result, str) and result.startswith("Timelapse already running")):
-            _keep_plan(
-                agent,
-                {
-                    "cadence_s": interval_seconds,
-                    "interval": interval_seconds,
-                    "stop_condition": stop_condition,
-                    "condition_value": condition_value,
-                    "monitoring_mode": monitoring_mode or "idle",
-                    "num_slices": num_slices if sent_slices and volumes else None,
-                    "exposure_ms": exposure_ms if sent_exposure and volumes else None,
-                    "laser_config": volume_geometry.get("laser_config"),
-                    "laser_powers": {str(wl): pct for wl, pct in laser_powers.items()} or None,
-                    "bf": bf_cfg,
-                    "volumes": volumes,
-                    "sides": start_kwargs.get("sides") or ["A"],
-                    "stop_conditions": stop_overrides or None,
-                    "embryo_ids": list(embryo_ids or []),
-                    # "What to run": the pane's set and mode, so a resumed
-                    # session comes back on them and not on the defaults.
-                    "mode": "adaptive",
-                    "scope": "selected" if payload.get("scope") == "selected" else "all",
-                },
+        structure = structure_from_payload(
+            {
+                **payload,
+                "interval_seconds": interval_seconds,
+                "stop_condition": stop_condition,
+                "monitoring_mode": monitoring_mode,
+                "num_slices": num_slices if raw_slices is not None else None,
+                "exposure_ms": exposure_ms if payload.get("exposure_ms") is not None else None,
+                "bf": bf_cfg,
+                "stop_conditions": stop_overrides,
+                "laser_powers": laser_powers,
+            }
+        )
+        # The executor applies the plan to the embryos (as the operator's),
+        # sets the preset, and starts the run through orchestrator.start,
+        # which is where an uncalibrated embryo and a laser line left high by
+        # hand are refused. The second reads each embryo's power, so it can
+        # only be asked once the plan's settings are on them.
+        ran = await start_run_as_tactic(
+            agent,
+            {
+                "name": "Adaptive timelapse" if volumes else "Brightfield timelapse",
+                "kind": "standing_timelapse",
+                "scope": {"mode": "embryos", "embryo_ids": targets},
+                "structure": structure,
+                "rationale": "Started from the Operate Run step.",
+                "live_bind": ["cadence"],
+                "relations": {},
+                "source": "operate",
+            },
+            by="operator",
+            allow_uncalibrated=bool(payload.get("allow_uncalibrated")),
+            monitoring=False,  # the pane's is its own, below
+        )
+        if not ran.get("ok"):
+            if ran.get("refused"):
+                raise HTTPException(status_code=409, detail=str(ran.get("message")))
+            raise HTTPException(
+                status_code=502, detail=f"timelapse start failed: {ran.get('message')}"
             )
+        result = ran.get("message")
+        # "Already running" is a start that did nothing: nothing was kept for
+        # it and nothing is recorded for it.
+        already_running = isinstance(result, str) and result.startswith("Timelapse already running")
+        cs = getattr(agent, "context_store", None)
+        sid = getattr(agent, "session_id", None)
 
-        # Optionally install a monitoring mode at startup (mirrors start_adaptive_timelapse)
+        # "What to run": the pane's set and mode, onto the plan the executor
+        # kept, so a resumed session comes back on them and not on the
+        # defaults. And which tactic the run is, for carrying it on.
+        store = getattr(agent, "store", None)
+        if not already_running and sid and store is not None:
+            try:
+                kept = store.get_acquisition_plan(sid)
+                if isinstance(kept, dict):
+                    kept["mode"] = "adaptive"
+                    kept["scope"] = "selected" if payload.get("scope") == "selected" else "all"
+                    kept["tactic_id"] = ran.get("tactic_id")
+                    _keep_plan(agent, kept)
+            except Exception:
+                logger.debug("could not stamp the plan's set and mode", exc_info=True)
+
+        # The monitoring mode, on the run's test embryos. A saved tactic turns
+        # its mode on for every embryo in its scope, so the executor is told
+        # to leave this one alone: which embryos a mode acts on is part of
+        # what the run does, and a start from the pane does what it did.
         mode_result = None
         if monitoring_mode and monitoring_mode != "idle":
             try:
@@ -3657,122 +3628,63 @@ def create_router(server) -> APIRouter:
             except Exception as exc:
                 mode_result = f"warning: failed to enable monitoring mode: {exc}"
 
-        # Seed the session Operation Plan with a standing_timelapse tactic (+ a
-        # reactive_monitor when a monitoring mode is active) scoped to the marked
-        # set. Closes the historical "UI timelapses skip plan linking" gap so the
-        # Operate run-spine and the Operations tab show a real tactic. Best-effort:
-        # needs a live session + context store; never blocks the start.
-        seeded_tactics: list[str] = []
-        cs = getattr(agent, "context_store", None)
-        sid = getattr(agent, "session_id", None)
-        # Skip seeding when start was a no-op ("already running") — don't append a
-        # phantom active tactic for a run we didn't start.
-        already_running = isinstance(result, str) and result.startswith("Timelapse already running")
         # A run set up from a plan item ("Set up on Devices" on the Projects
-        # tab): file the session under the item's project through the one door,
-        # and let the plan say what actually ran, as the operator's own.
+        # tab): the session is filed under the item's project through the one
+        # door. The item keeps the acquisition that was planned; what ran is
+        # the session's acquisition.yaml.
         plan_item_id = payload.get("plan_item_id") or None
-        if plan_item_id and cs is not None and sid and not already_running:
+        if plan_item_id and cs is not None and sid and ran.get("started"):
             try:
-                from dataclasses import asdict as _asdict
-
                 from gently.app.filing import file_session_under
-                from gently.harness.memory.acquisition import structure_from_payload
 
                 item = cs.get_plan_item(str(plan_item_id))
                 if item is not None:
                     file_session_under(
                         getattr(agent, "store", None), cs, sid, item.campaign_id, item.id
                     )
-                    spec = _asdict(item.imaging_spec) if item.imaging_spec else {}
-                    spec["acquisition"] = structure_from_payload(payload)
-                    prov = dict(spec.get("provenance") or {})
-                    prov["acquisition"] = {"source": "typed", "text": "Start on Devices › Operate"}
-                    spec["provenance"] = prov
-                    cs.update_plan_item(item_id=item.id, spec=spec)
             except Exception:
                 logger.debug(
                     "filing the run under plan item %s failed", plan_item_id, exc_info=True
                 )
-        if cs is not None and sid and not already_running:
+
+        # The executor put the run on the Operation Plan. What is the pane's
+        # own goes beside it: a reactive_monitor tactic when a monitoring mode
+        # is on, and any earlier pane tactic still called active is retired,
+        # so repeated Starts do not accumulate stale active timelapses.
+        # Best-effort; the run is already going.
+        seeded_tactics: list[str] = [ran["tactic_id"]] if ran.get("tactic_id") else []
+        if seeded_tactics and cs is not None and sid:
             try:
-                import uuid as _uuid
-
-                from gently.app.tools.operation_plan_tools import _validate_tactics
-
-                # Scope mirrors what orchestrator.start actually does: an omitted
-                # embryo_ids images ALL active embryos → record global, not [].
-                eids = list(embryo_ids or [])
-                seed_scope = {"mode": "embryos", "embryo_ids": eids} if eids else {"mode": "global"}
-                st_id = f"op_{_uuid.uuid4().hex[:8]}"
-                new_tactics: list[dict] = [
-                    {
-                        "id": st_id,
-                        "name": "Adaptive timelapse" if volumes else "Brightfield timelapse",
-                        "kind": "standing_timelapse",
-                        "state": "active",
-                        "scope": dict(seed_scope),
-                        "structure": {
-                            "cadence_s": interval_seconds,
-                            "interval": interval_seconds,
-                            "stop_condition": stop_condition,
-                            "condition_value": condition_value,
-                            "monitoring_mode": monitoring_mode or "idle",
-                            "bf": bf_cfg,
-                            "volumes": volumes,
-                            "laser_config": volume_geometry.get("laser_config"),
-                            "laser_powers": (
-                                {str(wl): pct for wl, pct in laser_powers.items()} or None
-                            ),
-                            "stop_conditions": stop_overrides or None,
-                        },
-                        "rationale": "Started from the Operate Run step.",
-                        "live_bind": ["cadence"],
-                        "relations": {},
-                        # When, from the first moment: two Starts in a session
-                        # leave two cards, and this is what tells them apart
-                        # until the run ends and says how.
-                        "live": {"started": _when_now()},
-                        "source": "operate",
-                    }
-                ]
                 if monitoring_mode and monitoring_mode != "idle":
-                    new_tactics.append(
+                    monitor = append_tactic_to_plan(
+                        agent,
                         {
-                            "id": f"op_{_uuid.uuid4().hex[:8]}",
                             "name": "Monitor",
                             "kind": "reactive_monitor",
                             "state": "active",
-                            "scope": dict(seed_scope),
+                            "scope": {"mode": "embryos", "embryo_ids": targets},
                             "structure": {"monitoring_mode": monitoring_mode, "status": "armed"},
                             "rationale": f"{monitoring_mode} on the marked subjects.",
                             "live_bind": ["signal"],
-                            "relations": {"layered_on": [st_id]},
+                            "relations": {"layered_on": list(seeded_tactics)},
                             "live": {},
                             "source": "operate",
-                        }
+                        },
                     )
-                new_tactics = _validate_tactics(new_tactics)
-                plan = cs.get_operation_plan(sid) or {
-                    "session_id": sid,
-                    "title": "Operate session",
-                    "goal": "",
-                    "tactics": [],
-                }
-                # Reconcile: retire any prior still-'active' operate-seeded tactics
-                # so repeated Start clicks don't accumulate stale active timelapses.
-                for t in plan.setdefault("tactics", []):
-                    if t.get("source") == "operate" and t.get("state") == "active":
+                    if monitor:
+                        seeded_tactics.append(monitor["id"])
+                plan = cs.get_operation_plan(sid) or {}
+                for t in plan.get("tactics") or []:
+                    if (
+                        t.get("source") == "operate"
+                        and t.get("state") == "active"
+                        and t.get("id") not in seeded_tactics
+                    ):
                         t["state"] = "done"
-                plan["tactics"].extend(new_tactics)
                 plan["updated_reason"] = "operate adaptive timelapse"
                 cs.set_operation_plan(sid, plan)
-                seeded_tactics = [t["id"] for t in new_tactics]
                 # Link the run to its tactics so stop/pause/resume can reconcile them.
-                try:
-                    orchestrator._operate_tactic_ids = list(seeded_tactics)
-                except Exception:
-                    pass
+                orchestrator._operate_tactic_ids = list(seeded_tactics)
             except Exception:
                 logger.debug("timelapse tactic seeding skipped", exc_info=True)
 
@@ -3867,11 +3779,6 @@ def create_router(server) -> APIRouter:
         agent = bridge.agent if bridge is not None else None
         sid = getattr(agent, "session_id", None) if agent is not None else None
         return sid if isinstance(sid, str) else None
-
-    def _when_now() -> str:
-        from gently.app.orchestration.tactic_executor import when
-
-        return when(datetime.now())
 
     def _keep_plan(agent, plan: dict) -> None:
         """Write the run's plan to the session. Best-effort."""
