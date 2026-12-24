@@ -2829,3 +2829,36 @@ details.op-calfit-opts .cal-group { min-width: 0; flex-basis: 100%; }
 .lim-warn small { display: block; color: var(--op-ink-dim); }
 .lim-foot { display: flex; justify-content: flex-end; gap: var(--op-2); }
 .lim-last { margin-top: var(--op-2); font-size: 11px; color: var(--op-ink-dim); }
+
+/* ── The shared view: the agent's hand, where the thing lives ─────────────
+   shared-view.js sets the attributes; a panel with data-sv is a surface of
+   the instrument. Live while the agent's tool runs on it, a chip after. */
+[data-sv][data-sv-live] { outline: 1px solid var(--accent-purple); outline-offset: 1px; animation: sv-live 1.2s ease-in-out infinite; }
+[data-sv][data-sv-live]::after,
+[data-sv][data-sv-by]:not([data-sv-live])::after,
+.sv-chip,
+label[data-sv-agent]::after {
+    font: 600 9.5px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.04em;
+    color: var(--accent-purple);
+    border: 1px solid color-mix(in srgb, var(--accent-purple) 55%, transparent);
+    border-radius: 3px;
+    padding: 2px 4px;
+    white-space: nowrap;
+}
+[data-sv][data-sv-live]::after,
+[data-sv][data-sv-by]:not([data-sv-live])::after {
+    position: absolute;
+    top: -7px;
+    right: 8px;
+    background: var(--op-panel);
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+[data-sv][data-sv-live]::after { content: attr(data-sv-live); color: var(--op-panel); background: var(--accent-purple); }
+[data-sv][data-sv-by]:not([data-sv-live])::after { content: attr(data-sv-say); }
+label[data-sv-agent]::after { content: "agent"; margin-left: 4px; padding: 1px 3px; font-size: 8.5px; }
+.sv-chip { margin-left: 6px; }
+@keyframes sv-live { 50% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { [data-sv][data-sv-live] { animation: none; } }

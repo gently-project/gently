@@ -773,11 +773,23 @@ class ConversationManager:
             Execution context (agent, client, etc.).
             If None, uses self._tool_context (set by agent).
         """
+        from gently.core import shared_view
+
         refused = self.tool_gate(tool_name) if self.tool_gate else None
         if refused:
             return refused
         ctx = context or self._tool_context
-        return await self._tool_registry.execute(tool_name, tool_input, ctx)
+        # The one door every tool call of the agent's goes through: say on the
+        # ledger that it is at the instrument, and when it is done.
+        surface = shared_view.tool_started(tool_name, tool_input)
+        ok = False
+        try:
+            result = await self._tool_registry.execute(tool_name, tool_input, ctx)
+            ok = not (isinstance(result, str) and result.startswith("Error"))
+            return result
+        finally:
+            if surface:
+                shared_view.tool_finished(tool_name, tool_input, surface, ok)
 
     # ===== Token Tracking =====
 

@@ -35,8 +35,9 @@ if TYPE_CHECKING:
 
 from gently_perception import Perceiver
 
-from ..core import EventType, emit, get_event_bus
+from ..core import EventType, emit, get_event_bus, shared_view
 from ..core.file_store import FileStore
+from ..core.shared_view import ActivityDigest
 from ..harness.conversation import ConversationManager
 from ..harness.orchestration.plan_synthesis import PlanLibrary, PlanSynthesizer, PlanValidator
 from ..harness.prompts.manager import PromptManager
@@ -190,6 +191,8 @@ class MicroscopyAgent:
 
         # Event bus for async messaging (must be before perception manager)
         self._event_bus = get_event_bus()
+        # What the operator and the run did between the agent's turns.
+        self._activity = ActivityDigest(self._event_bus)
 
         # Broadcast the embryo list whenever it mutates. Hooked through the
         # state object's observer so add/remove/nickname/restore all publish
@@ -570,14 +573,19 @@ class MicroscopyAgent:
         self._tools = self.prompts.get_tools()
 
     def _state_notes(self, context_summary: str | None = None) -> dict[str, str]:
-        """The mode and the live state, for the turn that is starting."""
-        return self.prompts.state_notes(
+        """The mode and the live state, for the turn that is starting, and
+        what was done on the instrument since the agent's last turn. Each is
+        an appended ``system`` message: the cached prompt is not touched."""
+        notes = self.prompts.state_notes(
             self.experiment,
             self.client,
             self.mode,
             context_summary,
             perceiver=getattr(self, "perceiver", None),
         )
+        activity = getattr(self, "_activity", None)
+        digest = activity.take() if activity is not None else ""
+        return {**notes, shared_view.HEADING: digest} if digest else notes
 
     def _get_active_plan_summary(self) -> str | None:
         """Delegation shim for agent bridge access."""
@@ -666,6 +674,10 @@ class MicroscopyAgent:
         self.experiment.acquisition_status = "idle"
         self.experiment.metadata.pop("restored_from", None)
         self.conversation.conversation_history = []
+        # The last session's doings are not this one's.
+        if (activity := getattr(self, "_activity", None)) is not None:
+            activity.take()
+        shared_view.forget()
 
         if session_id is None:
             self.sessions.create_session()
