@@ -26,6 +26,7 @@ import numpy as np
 from gently.core import EventType, get_event_bus, spim_alignment
 from gently.core.file_store import utc_now, utc_of_epoch
 from gently.core.hardware_sequence import record_of
+from gently.core.image_metadata import read_back
 from gently.core.imaging import (
     apply_crop_bounds,
     compute_crop_bounds,
@@ -1085,6 +1086,11 @@ class TimelapseOrchestrator:
                 await self._bf_light_off(lit, frame)
                 lit = None
             captured_at = datetime.now()
+            # What the plan leaves unset is the device's own setting, and only
+            # the device can say what that was. Asked after the light is out,
+            # so the asking adds nothing to the sample's dose; closing the LED
+            # does not move its brightness.
+            as_read = await read_back(self.client, camera=True, led=lit_led)
             image_path = (result or {}).get("image_path")
             # A thumbnail rides on the event so the Embryos tab can show the
             # frame as it lands, without a round trip for the TIFF. The full
@@ -1118,6 +1124,9 @@ class TimelapseOrchestrator:
                     "exposure_ms": bf.exposure_ms,
                     "light": bf.light,
                     "led_intensity_pct": bf.led_intensity_pct if lit_led else None,
+                    # The three above are what the plan asked; this is what
+                    # the camera and the LED reported as the frame was taken.
+                    "as_read": as_read,
                     "references": getattr(self, "_bf_references", None),
                     "captured_at": captured_at.isoformat(),
                     # The light this frame switched, on and off; none when it

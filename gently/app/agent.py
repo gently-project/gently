@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import anthropic
 import numpy as np
 
+from ..core.image_metadata import read_back
 from ..exceptions import StorageError
 from ..settings import settings
 
@@ -1776,6 +1777,9 @@ class MicroscopyAgent:
                     "role": embryo.role,
                     "calibration": embryo.calibration,
                     "side": side,
+                    # The powers above are what the plan set, null where it
+                    # set none; these are the setpoints the lasers reported.
+                    "as_read": await read_back(getattr(self, "client", None), lasers=True),
                 }
                 if hardware:
                     acq_metadata["hardware"] = hardware

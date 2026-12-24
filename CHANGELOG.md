@@ -1031,6 +1031,33 @@ stored nowhere, and Z was not 1 µm for any but a few.
 
 ---
 
+## Unreleased — every image says how it was taken, 2026-12-22
+
+Drawing the first twitch-to-hatch figure, the brightfield frames turned out
+to record no exposure: 9 sessions, some 9 700 frames, `exposure_ms: null` in
+every one. The plan had set none, the camera ran at its own, and the sidecar
+wrote what the plan asked. Most volumes say nothing of their laser powers
+for the same reason.
+
+- **`as_read` in a sidecar.** As a brightfield frame is filed the camera is
+  asked its exposure and the LED its brightness; as a volume is filed the
+  four laser lines are asked their setpoints. What they answer is written
+  under `metadata.as_read`, beside what the plan asked, which stays as it
+  was (the dark and flat references are matched on it). The brightfield
+  read is made after the light is out, so it adds nothing to the dose.
+- **A sidecar is checked as it is written.** `gently/core/image_metadata.py`
+  lists what a brightfield frame and a volume have to say, asked or read
+  back. One that lacks something is filed all the same, and the session is
+  warned once, in the log and on the event bus.
+- **`tools/audit_image_metadata.py`** runs the same check over the sessions
+  on disk and says which lack what.
+- Not here: the frames already taken cannot be given an exposure nobody
+  recorded. The marked-snapshot and calibration images have no list yet,
+  the burst path writes its own sidecar, and which laser lines a volume
+  had ON (the preset) is still only in the plan.
+
+---
+
 ## Notes on how we think about this
 
 Things we've learned building this, roughly in order:

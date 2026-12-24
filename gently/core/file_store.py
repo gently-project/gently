@@ -77,6 +77,7 @@ import yaml
 from gently._version import build_commit, build_id
 
 from .coordinates import spim_voxel_size_um
+from .image_metadata import note_missing
 from .imaging import stamp_tiff_scale, tiff_scale
 from .store_types import (
     EmbryoInfo,
@@ -1369,6 +1370,7 @@ class FileStore:
             "acquired_at_utc": acquired_at_utc or _in_utc(acquired_at),
             "metadata": metadata,
         }
+        note_missing(session_id, "volume", meta)
         _write_yaml(vol_dir / self._volume_meta_filename(timepoint), meta)
 
         # Generate projection
@@ -1447,6 +1449,7 @@ class FileStore:
             "acquired_at_utc": acquired_at_utc or _in_utc(acquired_at),
             "metadata": metadata,
         }
+        note_missing(session_id, "volume", meta)
         _write_yaml(vol_dir / self._volume_meta_filename(timepoint), meta)
 
         # Generate projection
@@ -1736,6 +1739,7 @@ class FileStore:
             sidecar["width"] = None
             sidecar["height"] = None
 
+        note_missing(session_id, source, sidecar)
         _write_yaml(
             canonical.with_suffix(".meta.yaml"),
             sidecar,
@@ -1773,6 +1777,7 @@ class FileStore:
             "width": int(arr.shape[-1]) if arr.ndim >= 2 else None,
             "height": int(arr.shape[-2]) if arr.ndim >= 2 else None,
         }
+        note_missing(session_id, source, sidecar)
         _write_yaml(canonical.with_suffix(".meta.yaml"), sidecar)
         logger.debug("put_snapshot: %s", canonical)
         return canonical
