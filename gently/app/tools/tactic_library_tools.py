@@ -88,6 +88,7 @@ async def save_tactic(
 
 @tool(
     name="list_tactics",
+    mutates=False,
     description=(
         "List all tactics saved in the Tactic Library. "
         "Returns a summary of each template: id, name, kind."

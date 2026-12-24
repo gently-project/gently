@@ -85,6 +85,9 @@ class ToolDefinition:
     parameters: list[ToolParameter] = field(default_factory=list)
     category: ToolCategory = ToolCategory.UTILITY
     requires_microscope: bool = False
+    # Assumed to change something (the instrument, the run, the plan, a file)
+    # unless it declares that it only reads. A subagent is given only readers.
+    mutates: bool = True
     # Moves or fires something a run in progress is using: refused while one is going.
     takes_instrument: bool = False
     is_async: bool = False
@@ -305,6 +308,7 @@ class ToolRegistry:
         requires_microscope: bool = False,
         takes_instrument: bool = False,
         tags: list[str] | None = None,
+        mutates: bool = True,
         parameters: list[ToolParameter] | None = None,
         examples: list[ToolExample] | None = None,
     ) -> Callable:
@@ -334,6 +338,8 @@ class ToolRegistry:
             Tool category for filtering
         requires_microscope : bool
             Whether tool requires microscope connection
+        mutates : bool
+            False for a tool that only reads. True is the default.
         takes_instrument : bool
             Whether the tool moves or fires hardware a run in progress is using
         tags : list of str, optional
@@ -359,6 +365,7 @@ class ToolRegistry:
                 parameters=tool_params,
                 category=category,
                 requires_microscope=requires_microscope,
+                mutates=mutates,
                 takes_instrument=takes_instrument,
                 is_async=asyncio.iscoroutinefunction(func),
                 tags=tags or [],
@@ -586,6 +593,7 @@ def tool(
     requires_microscope: bool = False,
     takes_instrument: bool = False,
     tags: list[str] | None = None,
+    mutates: bool = True,
     examples: list[ToolExample] | None = None,
 ) -> Callable:
     """
@@ -611,5 +619,6 @@ def tool(
         requires_microscope=requires_microscope,
         takes_instrument=takes_instrument,
         tags=tags,
+        mutates=mutates,
         examples=examples,
     )

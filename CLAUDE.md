@@ -142,6 +142,7 @@ D:/Gently3/
       timeline.jsonl                       # session events
       interaction_log.jsonl                # agent conversation records
       conversation.json                    # Claude API messages (resumption)
+      subagents/{YYYYMMDD_HHMMSS}_{role}_{id8}.json  # one subagent run, whole: task, messages (image bytes left out), trace with tokens and cost
       events.jsonl                         # the event capture: what happened, for replay and the project view
       perception_runs.yaml                 # run metadata
       snapshots/{source}_{stem}.tif

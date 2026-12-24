@@ -305,6 +305,7 @@ def _parse_cgc_rows(html: str) -> list[dict]:
 
 @tool(
     name="search_literature",
+    mutates=False,
     description=(
         "Search scientific literature (PubMed) for relevant papers. "
         "Returns titles, authors, journal, year, and DOI. Use this to find "
@@ -437,6 +438,7 @@ async def search_literature(
 
 @tool(
     name="search_strains",
+    mutates=False,
     description=(
         "Search for C. elegans strains by gene name or keyword. "
         "Searches the NCBI Gene database to find matching genes, then "
@@ -1060,6 +1062,7 @@ async def _doi_to_pmid(doi: str) -> str | None:
 
 @tool(
     name="read_paper",
+    mutates=False,
     description=(
         "Read a scientific paper given a PMID, DOI, URL, file path, or "
         "citation text (e.g. 'Rapti et al 2019'). Retrieves full text "
@@ -1517,6 +1520,7 @@ async def search(source: str, q: str, *, cs=None, store=None, limit: int = 8) ->
 
 @tool(
     name="search_references",
+    mutates=False,
     description=(
         "Search what the lab has named, genes (Alliance, with WormBase ids), CGC "
         "strains, papers (Europe PMC) and WormBase life-stage and anatomy terms "

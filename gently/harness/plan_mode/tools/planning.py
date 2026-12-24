@@ -336,6 +336,7 @@ async def link_plan_items(
 
 @tool(
     name="get_plan_item",
+    mutates=False,
     description=(
         "Look up a plan item by reference. Accepts a UUID, task number "
         "(e.g. '3'), phase.task (e.g. '1.3'), or natural language like "
@@ -546,6 +547,7 @@ def _format_plan_item(item, store, task_num: str = "") -> str:
 
 @tool(
     name="get_plan_status",
+    mutates=False,
     description=(
         "Get the current status of an experimental plan — how many items "
         "are completed, what's next, any pending decisions."
@@ -1411,6 +1413,7 @@ async def snapshot_plan(
 
 @tool(
     name="list_plan_versions",
+    mutates=False,
     description=(
         "List all saved versions (snapshots) of a plan. Shows version "
         "number, label, summary, and timestamp for each."

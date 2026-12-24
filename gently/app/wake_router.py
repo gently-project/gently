@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from gently.core.event_bus import EventType
 
@@ -63,6 +64,9 @@ class WakeRouter:
         self._last_stage = {}  # embryo_id -> last stage seen (transition detection)
         self._in_flight = False
         self._unsubs = []
+        # Opt-in (GENTLY_WAKE_TRIAGE=1): a watch subagent reads a non-critical
+        # wake first, and the main agent is woken only if it proposes something.
+        self.triage = os.environ.get("GENTLY_WAKE_TRIAGE") == "1"
         self._subscribe()
 
     # -- public control -------------------------------------------------
@@ -206,6 +210,14 @@ class WakeRouter:
                 len(events),
                 trigger,
             )
+            if self.triage and not critical:
+                proposal = await self._triage(note, trigger)
+                if proposal is None:
+                    return
+                if proposal:
+                    note += (
+                        f"\n\nA watch subagent has looked at this already. Its report:\n{proposal}"
+                    )
             await self.agent.run_wake_turn(note, trigger=trigger, interactive=ask)
         except Exception:
             logger.exception("wake turn failed")
@@ -217,6 +229,58 @@ class WakeRouter:
             # will proceed instead of deferring (no busy-spin).
             if self._pending and self.enabled:
                 self._schedule_flush(critical=any(et in CRITICAL_EVENTS for et, _ in self._pending))
+
+    # -- triage -----------------------------------------------------------
+    async def _triage(self, note, trigger):
+        """Let a read-only watch subagent look at a non-critical wake first.
+
+        None: it found nothing to do, and the main conversation gains nothing.
+        Text: its proposal, for the wake turn that follows. An empty string
+        when it failed or ran out of budget, so the wake goes ahead as before.
+        """
+        from gently.harness.subagents import (
+            NOTHING,
+            WATCH,
+            run_subagent,
+            session_transcript_dir,
+        )
+        from gently.harness.tools.registry import get_tool_registry
+
+        agent = self.agent
+        try:
+            result = await run_subagent(
+                WATCH,
+                # the event and the state, without the closing instruction to act
+                note.rsplit("\n\n", 1)[0],
+                client=agent.claude,
+                registry=get_tool_registry(),
+                context=agent.conversation._tool_context,
+                transcript_dir=session_transcript_dir(agent),
+            )
+        except Exception:
+            logger.exception("watch subagent failed; waking the agent")
+            return ""
+        nothing = result.status == "done" and result.text.strip(" .\n").upper() == NOTHING
+        logger.info("Watch on [%s]: %s", trigger, result.summary)
+        cb = getattr(agent, "on_message_callback", None)
+        if cb is not None:
+            try:
+                res = cb(
+                    {
+                        "type": "notification",
+                        "title": f"Watch: {trigger}",
+                        "body": ("nothing to do" if nothing else "waking the agent")
+                        + f" [{result.summary}]",
+                        "level": "info",
+                    }
+                )
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                logger.debug("watch notification not delivered", exc_info=True)
+        if nothing:
+            return None
+        return result.text if result.status == "done" else ""
 
     # -- wake package ---------------------------------------------------
     def _build_wake_note(self, events, ask=False):

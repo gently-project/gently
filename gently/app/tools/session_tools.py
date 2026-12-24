@@ -13,6 +13,7 @@ from gently.harness.tools.registry import ToolCategory, ToolExample, tool
 
 @tool(
     name="get_session_stats",
+    mutates=False,
     description=(
         "Get statistics for the current agent session including interactions,"
         " corrections, and tool usage"
@@ -45,6 +46,7 @@ def get_session_stats(context: dict | None = None) -> str:
 
 @tool(
     name="compare_embryo_development",
+    mutates=False,
     description="Compare developmental progress across multiple embryos in the current experiment",
     category=ToolCategory.ANALYSIS,
 )
@@ -271,6 +273,7 @@ def import_embryos_from_session(
 
 @tool(
     name="list_sessions",
+    mutates=False,
     description="""List available sessions with their IDs, embryo counts, message counts,
 and last active times.
 Use when user asks "show sessions", "what sessions exist", or needs to pick a session to

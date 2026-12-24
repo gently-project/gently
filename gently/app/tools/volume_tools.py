@@ -135,6 +135,7 @@ async def view_image(
 
 @tool(
     name="view_volume",
+    mutates=False,
     description="""Open an acquired volume in the in-browser 3D viewer.
 Opens by embryo ID \u2014 the latest volume, or a specific timepoint. The volume
 appears in the web UI's volume viewer (interactive 3D raymarcher + projections)
@@ -231,6 +232,7 @@ async def view_volume(
 
 @tool(
     name="list_volumes",
+    mutates=False,
     description="""List available volumes for an embryo or all embryos.
 Shows volume files with timepoints and file sizes. Scans the storage directory for all
 volumes (not just recent ones in memory).

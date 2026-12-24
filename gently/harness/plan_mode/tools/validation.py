@@ -151,6 +151,7 @@ def _normalise_stage(name: str) -> str | None:
 
 @tool(
     name="validate_plan",
+    mutates=False,
     description=(
         "Validate an experimental plan for errors and warnings. Checks "
         "hardware limits, stage consistency, duration estimates, detector "

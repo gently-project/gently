@@ -12,6 +12,8 @@ import time
 from typing import Any
 
 from ..settings import settings
+from .subagents import current_tool_use_id
+from .subagents import result_text as as_text
 
 logger = logging.getLogger(__name__)
 
@@ -537,9 +539,13 @@ class ConversationManager:
                         "tool_name": b.name,
                         "tool_input": b.input,
                         "tool_label": tool_label_fn(b.name, b.input),
+                        "tool_id": b.id,
                     }
                 gathered = await asyncio.gather(
-                    *[self._execute_single_tool(b.name, b.input) for b in tool_blocks],
+                    *[
+                        self._execute_single_tool(b.name, b.input, tool_use_id=b.id)
+                        for b in tool_blocks
+                    ],
                     return_exceptions=True,
                 )
                 for b, res in zip(tool_blocks, gathered, strict=True):
@@ -556,7 +562,7 @@ class ConversationManager:
                         )
                     else:
                         is_error_flag = False
-                        result_text = res if isinstance(res, str) else str(res)
+                        result_text = as_text(res)
                         tool_results.append(
                             {"type": "tool_result", "tool_use_id": b.id, "content": res}
                         )
@@ -577,6 +583,7 @@ class ConversationManager:
                         "result_summary": result_summary,
                         "result_full": result_full,
                         "is_error": is_error_flag,
+                        "tool_id": b.id,
                     }
 
             for block in response_content:
@@ -590,12 +597,15 @@ class ConversationManager:
                         "tool_name": block.name,
                         "tool_input": block.input,
                         "tool_label": tool_label_fn(block.name, block.input),
+                        "tool_id": block.id,
                     }
 
                     is_error_flag = False
                     result_text = ""
                     try:
-                        tool_result = await self._execute_single_tool(block.name, block.input)
+                        tool_result = await self._execute_single_tool(
+                            block.name, block.input, tool_use_id=block.id
+                        )
 
                         if isinstance(tool_result, str):
                             try:
@@ -614,9 +624,7 @@ class ConversationManager:
                             except (json.JSONDecodeError, TypeError):
                                 pass
 
-                        result_text = (
-                            tool_result if isinstance(tool_result, str) else str(tool_result)
-                        )
+                        result_text = as_text(tool_result)
                         tool_results.append(
                             {"type": "tool_result", "tool_use_id": block.id, "content": tool_result}
                         )
@@ -658,6 +666,7 @@ class ConversationManager:
                         "result_summary": result_summary,
                         "result_full": result_full,
                         "is_error": is_error_flag,
+                        "tool_id": block.id,
                     }
 
             self.conversation_history.append({"role": "assistant", "content": response_content})
@@ -759,7 +768,11 @@ class ConversationManager:
         return ""
 
     async def _execute_single_tool(
-        self, tool_name: str, tool_input: dict, context: dict | None = None
+        self,
+        tool_name: str,
+        tool_input: dict,
+        context: dict | None = None,
+        tool_use_id: str | None = None,
     ) -> str:
         """Execute a single tool call using the tool registry.
 
@@ -777,6 +790,8 @@ class ConversationManager:
         if refused:
             return refused
         ctx = context or self._tool_context
+        # A tool that starts a subagent reads this to nest its events under the call.
+        current_tool_use_id.set(tool_use_id)
         return await self._tool_registry.execute(tool_name, tool_input, ctx)
 
     # ===== Token Tracking =====

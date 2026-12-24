@@ -472,6 +472,7 @@ async def apply_plan_acquisition_spec(
 
 @tool(
     name="recall_sibling_sessions",
+    mutates=False,
     description=(
         "List recent sessions that share a plan item or campaign with "
         "the given identifier. Use during resolution to surface what "
@@ -569,6 +570,7 @@ async def recall_sibling_sessions(
 
 @tool(
     name="summarize_campaign_history",
+    mutates=False,
     description=(
         "Brief overview of a campaign's progress — plan-item counts by "
         "status, recent learnings on the campaign, and any open "
@@ -628,6 +630,7 @@ async def summarize_campaign_history(
 
 @tool(
     name="list_imaging_candidates",
+    mutates=False,
     description=(
         "Escape-hatch listing of every unblocked imaging plan item, "
         "with its full spec. Call this only when the researcher "
