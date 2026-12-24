@@ -21,6 +21,7 @@ import pytest
 
 from gently.app.orchestration.timelapse import TimelapseOrchestrator
 from gently.app.orchestration.timelapse_models import BfOverview
+from gently.core import image_metadata
 from gently.harness.state import ExperimentState
 
 
@@ -213,6 +214,25 @@ def test_frames_are_filed_beside_the_sessions_snapshots(tmp_path):
     meta = kwargs["metadata"]
     assert meta["channel"] == "bf" and meta["frame"] == 1 and meta["exposure_ms"] == 8.0
     assert (tmp_path / "sessions" / "s1" / "snapshots" / "bf_bf1.tif").exists()
+
+
+def test_a_frame_with_no_exposure_in_the_plan_records_the_cameras_own(tmp_path):
+    orch = _orchestrator(tmp_path)
+    orch.client.get_bottom_camera_exposure = AsyncMock(
+        return_value={"success": True, "exposure_ms": 11.2}
+    )
+    orch.client.get_led_status = AsyncMock(return_value={"success": True, "intensity_pct": 1})
+    bf = BfOverview(enabled=True, every_seconds=100, light="led", led_intensity_pct=1)
+    asyncio.run(_run(orch, 0.3, bf=bf))
+    meta = orch._store.register_snapshot.call_args.kwargs["metadata"]
+    assert meta["exposure_ms"] is None  # what the plan asked: nothing
+    assert meta["as_read"] == {"exposure_ms": 11.2, "led_intensity_pct": 1.0}
+    assert image_metadata.missing("bf", {"metadata": meta}) == []
+    # Asked only once the light is out: the asking is not part of the dose.
+    names = [c[0] for c in orch.client.method_calls]
+    assert names.index("get_bottom_camera_exposure") > names.index(
+        "set_led", names.index("capture_bottom_image")
+    )
 
 
 def test_a_failed_frame_does_not_take_the_volumes_down(tmp_path):

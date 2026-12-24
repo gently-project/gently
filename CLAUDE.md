@@ -145,6 +145,7 @@ D:/Gently3/
       events.jsonl                         # the event capture: what happened, for replay and the project view
       perception_runs.yaml                 # run metadata
       snapshots/{source}_{stem}.tif
+      snapshots/{source}_{stem}.meta.yaml  # what was asked, and `as_read`: what the camera and LED reported
       removed/{embryo_id}__{YYYYMMDD_HHMMSS}/  # an embryo taken off the list: its whole folder, restorable
       embryos/{embryo_id}/
         embryo.yaml                        # position, calibration, uid
