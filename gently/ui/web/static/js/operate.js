@@ -3262,6 +3262,9 @@ const OperateManager = (function () {
         if (led && Number.isFinite(ledIsAt) && ledIsAt > 0) led.value = Math.round(ledIsAt);
         set('op-tl-stop', plan.stop.kind);
         set('op-tl-condval', plan.stop.value);
+        // set() skips a null: "at hatching" with no count is none more, not
+        // the last plan's sixteen.
+        if (plan.stop.kind === 'hatching' && plan.stop.value == null) set('op-tl-condval', 0);
         set('op-tl-monitor', plan.monitoringMode || 'idle');
         // Every ending is written: an embryo the plan leaves alone is cleared
         // of the last plan's.
@@ -3825,8 +3828,15 @@ const OperateManager = (function () {
             // run left on "as it is" images with, and it changes on Scope.
             const asItIs = current ? `${current}, as it is` : 'current preset';
             if (_laserPresetsLoaded) { if (sel.options[0]) sel.options[0].textContent = asItIs; return; }
+            const kept = sel.value;
             sel.innerHTML = `<option value="">${escapeHtml(asItIs)}</option>` +
                 configs.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+            // A plan can fill the form before the presets answer (Set up on
+            // Devices, on the pane's first visit): its preset is kept.
+            if (kept) {
+                if (!configs.includes(kept)) sel.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(kept)}">${escapeHtml(kept)}</option>`);
+                sel.value = kept;
+            }
             _laserPresetsLoaded = true;
         } catch (_) { /* offline: "current preset" stands */ }
         if (_laserLimits) return;

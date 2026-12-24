@@ -53,6 +53,8 @@ MODE_TOOLS: dict[str, frozenset[str]] = {
     ),
     "plan": frozenset(
         {
+            "write_plan",
+            "write_imaging_spec",
             "create_campaign",
             "create_plan_item",
             "update_plan_item",

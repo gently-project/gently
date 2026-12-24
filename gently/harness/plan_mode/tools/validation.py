@@ -7,6 +7,7 @@ detector validity, missing controls, dependency cycles, and completeness.
 
 import dataclasses
 import logging
+import re
 
 from ...memory.acquisition import effective_acquisition
 from ...tools.registry import ToolCategory, ToolExample, tool
@@ -144,6 +145,67 @@ def _normalise_stage(name: str) -> str | None:
     return aliases.get(low.replace(" ", ""))
 
 
+def acquisition_problems(acq) -> tuple[list[str], list[str]]:
+    """What stands between an acquisition (the pane's structure) and a run:
+    (out of the devices' limits, not yet runnable as written)."""
+    from gently.harness.memory.acquisition import PANE_STOPS
+
+    errors: list[str] = []
+    gaps: list[str] = []
+    acq = acq or {}
+    volumes = acq.get("volumes") is not False
+    cadence = acq.get("cadence_s") or acq.get("interval")
+    if not cadence:
+        gaps.append("No interval between rounds.")
+    elif cadence < HARDWARE_LIMITS["interval_s"][0]:
+        errors.append(
+            f"cadence_s={cadence:g} is below the minimum {HARDWARE_LIMITS['interval_s'][0]} s."
+        )
+    for key in ("num_slices", "exposure_ms"):
+        val, (lo, hi) = acq.get(key), HARDWARE_LIMITS[key]
+        if volumes and val is not None and not lo <= val <= hi:
+            errors.append(f"{key}={val:g} is outside {lo:g} to {hi:g}.")
+    powers = acq.get("laser_powers") or {}
+    if volumes and powers:
+        try:
+            from gently.hardware.dispim.devices.optical import DiSPIMLightSource
+
+            limits = {str(wl): b for wl, b in DiSPIMLightSource.power_limits().items()}
+        except Exception:  # no device classes here: a percentage is all that can be checked
+            limits = {}
+        routed = re.findall(r"\d{3}", str(acq.get("laser_config") or ""))
+        for wl, pct in powers.items():
+            lo, hi = limits.get(str(wl), (0.0, 100.0))
+            if limits and str(wl) not in limits:
+                errors.append(f"The rig has no {wl} nm line.")
+            elif not lo <= float(pct) <= hi:
+                errors.append(f"{wl} nm power {float(pct):g} % is outside {lo:g} to {hi:g} %.")
+            if routed and str(wl) not in routed:
+                errors.append(
+                    f"{wl} nm has a power but the preset '{acq['laser_config']}' does not route it."
+                )
+    stop = str(acq.get("stop_condition") or "").strip().lower()
+    kind = re.sub(r"\+\d+$", "", stop).split(":", 1)[0]
+    if not stop:
+        gaps.append("No ending: say how the run stops.")
+    elif kind not in PANE_STOPS or (kind in ("timepoints", "duration") and ":" not in stop):
+        gaps.append(
+            f"The ending '{stop}' is not one the Operate pane holds "
+            "(manual, timepoints:N, duration:Nh, hatching, comma, all_test_hatched)."
+        )
+    elif not volumes and kind not in ("manual", "timepoints", "duration"):
+        gaps.append("A brightfield run reads no stage: end it by count, duration or by hand.")
+    return errors, gaps
+
+
+def _is_comparison(campaign_has_phases: bool, imaging_items) -> bool:
+    """A plan that sets conditions against each other, so a control is a fair
+    thing to ask after. One spec, or a look at one strain, is not."""
+    specs = [i.imaging_spec for i in imaging_items if i.imaging_spec]
+    strains = {s.strain for s in specs if s.strain}
+    return campaign_has_phases or len(strains) > 1 or any(s.comparison_to for s in specs)
+
+
 # ---------------------------------------------------------------------------
 # Tool
 # ---------------------------------------------------------------------------
@@ -175,9 +237,14 @@ async def validate_plan(
         return "Error: Context store not available"
 
     store = agent.context_store
-    campaign = store.get_campaign(campaign_id)
+    # A plan is named by its id, its short name, or any item of it.
+    campaign = store.resolve_campaign(campaign_id)
+    if not campaign:
+        item = store.resolve_plan_item(campaign_id)
+        campaign = store.get_campaign(item.campaign_id) if item else None
     if not campaign:
         return f"Campaign '{campaign_id}' not found"
+    campaign_id = campaign.id
 
     # Gather all items (including sub-campaigns)
     items = store.get_plan_items(campaign_id=campaign_id, include_children=True)
@@ -207,6 +274,8 @@ async def validate_plan(
     # Per-item checks
     # ------------------------------------------------------------------
     has_control = False
+    imaging_items = [i for i in items if i.type.value == "imaging"]
+    comparison = _is_comparison(bool(store.get_subcampaigns(campaign_id)), imaging_items)
 
     for item in items:
         label = f"[{item.type.value}] '{item.title}'"
@@ -308,9 +377,14 @@ async def validate_plan(
                         f"The endings there are: {stop_endings()}"
                     )
 
-            # Completeness — key fields for imaging items
+            # Inside the devices' limits, where the spec is written in the pane's shape.
+            if spec.acquisition:
+                errors.extend(f"{label}: {e}" for e in acquisition_problems(acq)[0])
+
+            # Completeness — key fields for imaging items. Which strain matters
+            # once there is more than one spec to tell apart.
             missing_fields = []
-            if not spec.strain:
+            if not spec.strain and len(imaging_items) > 1:
                 missing_fields.append("strain")
             if not acq.get("num_slices") and acq.get("volumes") is not False:
                 missing_fields.append("num_slices")
@@ -328,7 +402,7 @@ async def validate_plan(
     # ------------------------------------------------------------------
 
     # Missing controls
-    if not has_control:
+    if comparison and not has_control:
         warnings.append(
             "No plan item mentions a control condition (control, wildtype, N2, WT). "
             "Consider adding a control group."
